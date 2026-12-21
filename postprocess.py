@@ -21,23 +21,34 @@ ap.add_argument("video"); ap.add_argument("folder")
 ap.add_argument("--gap", type=int, default=125, help="écart max (frames) pour recoller deux pistes")
 ap.add_argument("--dist0", type=float, default=60.0); ap.add_argument("--dist-per-frame", type=float, default=3.0)
 ap.add_argument("--no-video", action="store_true")
+ap.add_argument("--stride", type=int, default=None, help="pas d'échantillonnage utilisé par track_raw.py (défaut : lu dans meta.json)")
 ap.add_argument("--roster", type=int, default=10, help="joueurs de champ par équipe (les gardiens ont leur propre emplacement) ; 0 = pas de contrainte d'effectif")
 ap.add_argument("--new-dist", type=float, default=400.0, help="au-delà, une piste qui apparaît est un nouveau joueur (si l'effectif n'est pas complet)")
 args = ap.parse_args()
 video, folder = args.video, args.folder
 from pathlib import Path
 folder = Path(folder)
+import json
+STRIDE = args.stride or (json.loads((folder / "meta.json").read_text())["stride"] if (folder / "meta.json").exists() else 1)
+print("stride :", STRIDE)
+# Tout le calcul se fait sur les frames échantillonnées (indice n = frame d'origine // STRIDE) ; les seuils exprimés en frames
+# sont ramenés à cette échelle, et les CSV réécrivent le numéro de frame d'origine.
+args.gap = max(1, round(args.gap / STRIDE))
+def sc(v, mini=1):
+    return max(mini, round(v / STRIDE))
 
 # ---------------------------------------------------------------- lecture des détections brutes
 rows = defaultdict(list)
 with open(folder / "raw.csv") as fh:
     for r in csv.DictReader(fh):
-        rows[int(r["frame"])].append((int(r["id"]), *(float(r[k]) for k in ("x1", "y1", "x2", "y2", "conf"))))
+        rows[int(r["frame"]) // STRIDE].append((int(r["id"]), *(float(r[k]) for k in ("x1", "y1", "x2", "y2", "conf"))))
 
 cap = cv2.VideoCapture(video)
 fps = cap.get(cv2.CAP_PROP_FPS)
 W, H = int(cap.get(3)), int(cap.get(4))
 N = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+N_S = -(-N // STRIDE)   # nombre de frames échantillonnées
+FPS_S = fps / STRIDE
 
 
 # ---------------------------------------------------------------- lignes de touche
@@ -191,7 +202,7 @@ def det_class(f):
 
 
 # ---------------------------------------------------------------- passage A : lignes + couleurs + position des pieds
-MIN_ON_PITCH = 10  # une piste est "confirmée" (vrai joueur/arbitre) après 10 frames avec les pieds sur le terrain
+MIN_ON_PITCH = sc(10, 3)  # une piste est "confirmée" (vrai joueur/arbitre) après 10 frames avec les pieds sur le terrain
 TOL = -4           # px : pieds franchement à l'intérieur de la ligne (écarte stewards/ramasseurs posés sur la ligne)
 
 
@@ -212,10 +223,12 @@ M = [np.eye(3)]            # M[n] : repère de la frame n -> repère de la frame
 prev_gray = prev_mask = None
 S2, S2i = np.diag([2.0, 2.0, 1.0]), np.diag([0.5, 0.5, 1.0])
 cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-for n in range(N):
+for n in range(N_S):
     ok, frame = cap.read()
     if not ok:
         break
+    for _ in range(STRIDE - 1):
+        cap.grab()
     # mouvement de caméra : flot optique épars sur le décor (hors joueurs et foule), similitude robuste
     g_small = cv2.cvtColor(frame[::2, ::2], cv2.COLOR_BGR2GRAY)
     mask = np.full(g_small.shape, 255, np.uint8)
@@ -241,7 +254,7 @@ for n in range(N):
             missing[i] = 0
         else:
             missing[i] += 1
-            if missing[i] > 10:
+            if missing[i] > sc(10, 3):
                 prev[i] = None
     lines.append(tuple(prev))
     for tid, x1, y1, x2, y2, c in rows.get(n, []):
@@ -254,7 +267,7 @@ for n in range(N):
 # ---------------------------------------------------------------- découpage des pistes quand la couleur du maillot change
 # Le suivi peut échanger deux personnes proches (joueur <-> arbitre, joueur sombre <-> joueur jaune) : on coupe la piste
 # là où la couleur change durablement, chaque morceau devient une piste à part (recollée ensuite par l'effectif).
-SPLIT_WIN, SPLIT_MIN = 7, 8
+SPLIT_WIN, SPLIT_MIN = sc(7, 2), sc(8, 3)
 per_track = defaultdict(list)
 for (n_, tid_), f_ in feats.items():
     per_track[tid_].append((n_, det_class(f_)))
@@ -330,11 +343,11 @@ for n_, lst in rows.items():
 staff = set()
 for t_, pl in track_pos.items():
     pl.sort()
-    if len(pl) < 100:
+    if len(pl) < sc(100, 20):
         continue
     ref_ = [(n_, *(M[n_] @ np.array([fx_, fy_, 1.0]))[:2]) for n_, fx_, fy_ in pl]
     path_ = sum(math.dist(ref_[k][1:], ref_[k + 1][1:]) for k in range(len(ref_) - 1) if ref_[k + 1][0] - ref_[k][0] <= 2)
-    speed_ = path_ / (len(pl) / fps)
+    speed_ = path_ / (len(pl) / FPS_S)
     d_ = []
     for n_, fx_, fy_ in pl:
         tp, bt = lines[n_]
@@ -356,7 +369,7 @@ print("pistes confirmées :", len(confirmed), "sur", len(blue))
 # ---------------------------------------------------------------- recollage des pistes fragmentées
 # Un même joueur peut changer d'id (occlusion, détection manquée). On relie la fin d'une piste au début d'une autre si :
 # même rôle et même équipe (jaune / sombre), pas de frame en commun, écart <= GAP_MAX frames, positions compatibles.
-GAP_MAX, DIST0, DIST_PER_FRAME, OVERLAP_MAX = args.gap, args.dist0, args.dist_per_frame, 15  # OVERLAP_MAX : passage de relais entre deux ids (frames communes tolérées)
+GAP_MAX, DIST0, DIST_PER_FRAME, OVERLAP_MAX = args.gap, args.dist0, args.dist_per_frame * STRIDE, sc(15, 3)  # OVERLAP_MAX : passage de relais entre deux ids (frames communes tolérées)
 info = {}
 for tid in confirmed - staff:
     fr = sorted((n, *(M[n] @ np.array([0.5 * (x1 + x2), y2, 1.0]))[:2]) for n in rows for t_, x1, y1, x2, y2, c in rows[n] if t_ == tid)
@@ -379,7 +392,7 @@ for A in info:
             continue
         d = float(np.linalg.norm(info[A]["p1"] - info[B]["p0"]))
         if d <= DIST0 + DIST_PER_FRAME * max(gap, 0):
-            cands.append((d + 2 * max(gap, 0), A, B))
+            cands.append((d + 2 * STRIDE * max(gap, 0), A, B))
 n_links = 0
 for cost, A, B in sorted(cands):
     ga, gb = group[A], group[B]
@@ -425,7 +438,7 @@ if args.roster:
 
     def duplicate(o, d, g_o, g_d):
         common = [n_ for n_ in range(max(o["a"], d["a"]), min(o["b"], d["b"]) + 1) if (g_o, n_) in gbox and (g_d, n_) in gbox]
-        return len(common) >= 5 and float(np.mean([iou(gbox[(g_o, n_)], gbox[(g_d, n_)]) for n_ in common])) > 0.4
+        return len(common) >= sc(5, 2) and float(np.mean([iou(gbox[(g_o, n_)], gbox[(g_d, n_)]) for n_ in common])) > 0.4
 
     slot_of = {}
     n_slots = {}
@@ -447,12 +460,12 @@ if args.roster:
             if i > 0:
                 fo = o["fl"][i - 1]
                 gap, dist = max(d["fl"][0] - fo, 0), float(np.linalg.norm(o["pos"][fo] - d["pos"][d["fl"][0]]))
-                costs.append(dist / (1.0 + 0.02 * gap) + 0.5 * gap)
+                costs.append(dist / (1.0 + 0.02 * STRIDE * gap) + 0.5 * STRIDE * gap)
             j = bisect.bisect_left(o["fl"], d["fl"][-1])           # première frame de o après la fin de d
             if j < len(o["fl"]):
                 fo = o["fl"][j]
                 gap, dist = max(fo - d["fl"][-1], 0), float(np.linalg.norm(o["pos"][fo] - d["pos"][d["fl"][-1]]))
-                costs.append(dist / (1.0 + 0.02 * gap) + 0.5 * gap)
+                costs.append(dist / (1.0 + 0.02 * STRIDE * gap) + 0.5 * STRIDE * gap)
         return min(costs) if costs else 1e9
 
     def best_slot(slots, d, skip=None):
@@ -505,7 +518,7 @@ if args.roster:
                 if not options:
                     continue
                 lost, sl, conf, plan = min(options, key=lambda o: o[0])
-                if d["n"] > lost + 20:
+                if d["n"] > lost + sc(20, 4):
                     for c in conf:
                         sl["m"].remove(c)
                     sl["m"].append(d)
@@ -537,7 +550,7 @@ if args.roster:
 
 # ---------------------------------------------------------------- passage B : CSV + dessin
 cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-writer = None if args.no_video else cv2.VideoWriter(str(folder / "tracking.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps, (W, H))
+writer = None if args.no_video else cv2.VideoWriter(str(folder / "tracking.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), FPS_S, (W, H))
 COLS = ["frame", "t", "id", "id_yolo", "equipe", "fiable", "sur_terrain", "x1", "y1", "x2", "y2", "x_pieds", "y_pieds", "x_ref", "y_ref", "conf"]
 f = open(folder / "positions.csv", "w", newline="")          # joueurs uniquement
 wr = csv.writer(f)
@@ -550,10 +563,12 @@ REF_COL = (200, 200, 200)
 team_of = {tid: TEAM_NAME[cls_of[tid]] for tid in cls_of}
 written = set()
 
-for n in range(N):
+for n in range(N_S):
     ok, frame = cap.read()
     if not ok:
         break
+    for _ in range(STRIDE - 1):
+        cap.grab()
     top, bot = lines[n]
     for tid, x1, y1, x2, y2, c in rows.get(n, []):
         if tid not in confirmed:
@@ -566,12 +581,12 @@ for n in range(N):
         gid = new_id[tid]
         xr = [round(float(v), 1) for v in (M[n] @ np.array([fx, fy, 1.0]))[:2]]
         if is_ref.get(tid):  # arbitres : fichier à part, case grise discrète
-            wr_ref.writerow([n, round(n / fps, 3), gid, tid, int(ins), x1, y1, x2, y2, round(fx, 1), round(fy, 1), *xr, c])
+            wr_ref.writerow([n * STRIDE, round(n * STRIDE / fps, 3), gid, tid, int(ins), x1, y1, x2, y2, round(fx, 1), round(fy, 1), *xr, c])
             cv2.rectangle(frame, (int(x1), int(y1)), (int(x2), int(y2)), REF_COL, 1)
             cv2.putText(frame, "ARB", (int(x1), int(y1) - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.4, REF_COL, 1, cv2.LINE_AA)
             continue
         team = team_of[tid]
-        wr.writerow([n, round(n / fps, 3), gid, tid, team, int(gid > 0), int(ins), x1, y1, x2, y2, round(fx, 1), round(fy, 1), *xr, c])
+        wr.writerow([n * STRIDE, round(n * STRIDE / fps, 3), gid, tid, team, int(gid > 0), int(ins), x1, y1, x2, y2, round(fx, 1), round(fy, 1), *xr, c])
         col = TEAM_COL[team] if gid > 0 else (230, 230, 230)   # gris clair : piste excédentaire, non fiable
         cv2.rectangle(frame, (int(x1), int(y1)), (int(x2), int(y2)), col, 2 if ins else 1)  # trait fin : sorti du terrain, suivi conservé
         cv2.putText(frame, ("?" if gid < 0 else "") + str(abs(gid)) + ("" if ins else " hors"), (int(x1), int(y1) - 4),
