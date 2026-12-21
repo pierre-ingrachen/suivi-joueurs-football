@@ -1,0 +1,50 @@
+"""Passage 1 (YOLO) : détections brutes + ids. Suivi des joueurs avec YOLO + tracker, position (pieds) à chaque frame.
+
+Usage : track_players.py VIDEO [--model yolo11l.pt] [--imgsz 1920] [--out sortie]
+Sorties : <out>/positions.csv (frame, t, id, x1,y1,x2,y2, cx, cy_pieds, conf) et <out>/tracking.mp4
+"""
+import argparse
+import csv
+from collections import defaultdict, deque
+from pathlib import Path
+
+import cv2
+import numpy as np
+import torch
+from ultralytics import YOLO
+
+p = argparse.ArgumentParser()
+p.add_argument("video")
+p.add_argument("--model", default="yolo11l.pt")
+p.add_argument("--imgsz", type=int, default=1920)
+p.add_argument("--conf", type=float, default=0.15)
+p.add_argument("--tracker", default="bytetrack.yaml")
+p.add_argument("--out", default="out")
+a = p.parse_args()
+
+DEVICE = 0 if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
+out = Path(a.out)
+out.mkdir(parents=True, exist_ok=True)
+
+
+
+model = YOLO(a.model)
+cap = cv2.VideoCapture(a.video)
+f = open(out / "raw.csv", "w", newline="")
+wr = csv.writer(f)
+wr.writerow(["frame", "id", "x1", "y1", "x2", "y2", "conf"])
+n = 0
+while True:
+    ok, frame = cap.read()
+    if not ok:
+        break
+    res = model.track(frame, persist=True, classes=[0], conf=a.conf, imgsz=a.imgsz,
+                      tracker=a.tracker, device=DEVICE, verbose=False)[0]
+    if res.boxes.id is not None:
+        for (x1, y1, x2, y2), tid, c in zip(res.boxes.xyxy.tolist(), res.boxes.id.int().tolist(), res.boxes.conf.tolist()):
+            wr.writerow([n, tid, round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1), round(c, 3)])
+    n += 1
+    if n % 25 == 0:
+        print(f"{n} frames", flush=True)
+f.close()
+print("terminé :", n, "frames")

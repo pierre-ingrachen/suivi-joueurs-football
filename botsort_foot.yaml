@@ -1,0 +1,12 @@
+tracker_type: botsort
+track_high_thresh: 0.25
+track_low_thresh: 0.08
+new_track_thresh: 0.30
+track_buffer: 150        # 6 s à 25 fps : un joueur masqué/non détecté garde son id
+match_thresh: 0.85
+fuse_score: True
+gmc_method: sparseOptFlow  # compensation du mouvement de caméra (ByteTrack n'en a pas)
+proximity_thresh: 0.4
+appearance_thresh: 0.75
+with_reid: True
+model: auto

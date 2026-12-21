@@ -1,0 +1,8 @@
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
+# Gros fichiers (vidéos, poids de modèles)
+*.mp4
+*.avi
+*.pt
