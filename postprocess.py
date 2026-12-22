@@ -68,7 +68,7 @@ def touchlines(frame):
     raw_green = cv2.morphologyEx(raw_green, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     L = cv2.HoughLinesP(m, 1, np.pi / 360, 80, minLineLength=200, maxLineGap=40)
     if L is None:
-        return None, None
+        return None, None, None
     hh = s.shape[0]
     top, bot = [], []
     for x1, y1, x2, y2 in np.asarray(L).reshape(-1, 4):
@@ -149,7 +149,62 @@ def touchlines(frame):
             pts = np.array([[q[0], q[1]] for q in segs] + [[q[2], q[3]] for q in segs], float)
             a, b = np.polyfit(pts[:, 0], pts[:, 1], 1)
             bot_fit = (a, 2 * b)
-    return (top_fit if top_fit is not None else fit(top, min)), bot_fit
+    top_res = top_fit if top_fit is not None else fit(top, min)
+    return top_res, bot_fit, goal_line(L, raw_green, s.shape, top_res)
+
+
+def goal_line(L, raw_green, shape, top):
+    """Ligne de but (ou toute ligne steep qui borde la pelouse) : segments obliques collinéaires, derrière lesquels il n'y a
+    plus d'herbe (panneaux / public) à ~120 px. Renvoie (a, b, signe) : y = a*x + b en plein format ; signe*(y - (a*x+b)) > 0 du côté terrain."""
+    hh, ww = shape[:2]
+    segs = []
+    for x1, y1, x2, y2 in np.asarray(L).reshape(-1, 4):
+        if x2 == x1:
+            continue
+        ang = abs(np.degrees(np.arctan2(y2 - y1, x2 - x1)))
+        if not (18 < ang < 80 and (y1 + y2) / 2 < 0.65 * hh):
+            continue
+        if top is not None and any(yy < (top[0] * 2 * xx + top[1]) / 2 + 8 for xx, yy in ((x1, y1), (x2, y2))):
+            continue   # au-dessus de la limite haute de la pelouse : gradins, escaliers, pas une ligne du terrain
+        if True:
+            segs.append((float(x1), float(y1), float(x2), float(y2)))
+    if not segs:
+        return None
+    grass = cv2.morphologyEx(raw_green, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
+    P = np.array([ww / 2, 0.85 * hh])   # point sûrement dans le terrain (bas du cadre)
+    best = None
+    for s0 in segs:
+        d0 = np.array([s0[2] - s0[0], s0[3] - s0[1]]); L0 = np.hypot(*d0); d0 /= L0
+        nrm = np.array([-d0[1], d0[0]])
+        if np.dot(P - np.array(s0[:2]), nrm) > 0:
+            nrm = -nrm                                    # normale dirigée hors du terrain
+        inl = []
+        for q in segs:
+            m1, m2 = np.array(q[:2]), np.array(q[2:])
+            if all(abs(np.dot(pt - np.array(s0[:2]), [-d0[1], d0[0]])) < 6 for pt in (m1, m2)):
+                inl.append(q)
+        tot = sum(np.hypot(q[2] - q[0], q[3] - q[1]) for q in inl)
+        if tot < 150:
+            continue
+        pts = np.array([[q[0], q[1]] for q in inl] + [[q[2], q[3]] for q in inl])
+        t = pts @ d0
+        out = 0
+        for tt in np.linspace(t.min(), t.max(), 7):
+            base = np.array(s0[:2]) + d0 * (tt - np.dot(np.array(s0[:2]), d0))
+            x, y = (base + nrm * 60).astype(int)
+            if not (0 <= x < ww and 0 <= y < hh) or not grass[y, x]:
+                out += 1
+        dist_in = float(np.dot(np.array(s0[:2]) - P, nrm))   # distance signée au point P, vers l'extérieur
+        if out >= 4 and (best is None or dist_in < best[0]):   # la plus intérieure : la ligne blanche, pas le bord des panneaux
+            best = (dist_in, pts)
+    if best is None:
+        return None
+    pts = best[1]
+    if np.ptp(pts[:, 0]) < 1:
+        return None
+    a, b = np.polyfit(pts[:, 0], pts[:, 1], 1)
+    sgn = 1.0 if P[1] - (a * P[0] + b) > 0 else -1.0
+    return a, 2 * b, sgn
 
 
 # ---------------------------------------------------------------- couleur du maillot
@@ -206,10 +261,12 @@ MIN_ON_PITCH = sc(10, 3)  # une piste est "confirmée" (vrai joueur/arbitre) apr
 TOL = -4           # px : pieds franchement à l'intérieur de la ligne (écarte stewards/ramasseurs posés sur la ligne)
 
 
-def feet_inside(fx, fy, top, bot):
+def feet_inside(fx, fy, top, bot, goal=None):
     if top is not None and fy < top[0] * fx + top[1] - TOL:
         return False
     if bot is not None and fy > bot[0] * fx + bot[1] + TOL:
+        return False
+    if goal is not None and goal[2] * (fy - (goal[0] * fx + goal[1])) < -TOL:   # derrière la ligne de but
         return False
     return True
 
@@ -217,8 +274,8 @@ def feet_inside(fx, fy, top, bot):
 lines = []
 feats = {}
 on_pitch = {}                 # (frame, id) -> bool
-prev = [None, None]
-missing = [0, 0]
+prev = [None, None, None]
+missing = [0, 0, 0]
 M = [np.eye(3)]            # M[n] : repère de la frame n -> repère de la frame 0 (compensation du mouvement de caméra)
 prev_gray = prev_mask = None
 S2, S2i = np.diag([2.0, 2.0, 1.0]), np.diag([0.5, 0.5, 1.0])
@@ -247,10 +304,11 @@ for n in range(N_S):
                     A3 = S2 @ np.vstack([A, [0, 0, 1]]) @ S2i
         M.append(M[-1] @ A3)
     prev_gray, prev_mask = g_small, mask
-    t, b = touchlines(frame)
-    for i, new in enumerate((t, b)):
+    t, b, g_ = touchlines(frame)
+    for i, new in enumerate((t, b, g_)):
         if new is not None:
-            prev[i] = new if prev[i] is None else tuple(0.7 * p + 0.3 * q for p, q in zip(prev[i], new))
+            same = prev[i] is not None and (i < 2 or prev[i][2] == new[2])
+            prev[i] = tuple(0.7 * p + 0.3 * q for p, q in zip(prev[i], new)) if same else new
             missing[i] = 0
         else:
             missing[i] += 1
@@ -350,7 +408,7 @@ for t_, pl in track_pos.items():
     speed_ = path_ / (len(pl) / FPS_S)
     d_ = []
     for n_, fx_, fy_ in pl:
-        tp, bt = lines[n_]
+        tp, bt, _gl = lines[n_]
         ds = []
         if tp is not None: ds.append(abs(fy_ - (tp[0] * fx_ + tp[1])))
         if bt is not None: ds.append(abs(fy_ - (bt[0] * fx_ + bt[1])))
@@ -558,6 +616,9 @@ wr.writerow(COLS)
 fr_ = open(folder / "arbitres.csv", "w", newline="")         # arbitres mis de côté (maillot bleu clair)
 wr_ref = csv.writer(fr_)
 wr_ref.writerow([c for c in COLS if c != "equipe"])
+fr_un = open(folder / "non_assignes.csv", "w", newline="")   # pistes sans emplacement (hors des 22) : écartées de positions.csv
+wr_un = csv.writer(fr_un)
+wr_un.writerow(COLS)
 TEAM_COL = {"jaune": (0, 230, 255), "sombre": (255, 90, 0), "gardien_orange": (0, 140, 255), "gardien_vert": (0, 200, 0)}   # BGR : jaune / bleu (équipe en maillot sombre)
 REF_COL = (200, 200, 200)
 team_of = {tid: TEAM_NAME[cls_of[tid]] for tid in cls_of}
@@ -569,7 +630,7 @@ for n in range(N_S):
         break
     for _ in range(STRIDE - 1):
         cap.grab()
-    top, bot = lines[n]
+    top, bot, goal = lines[n]
     for tid, x1, y1, x2, y2, c in rows.get(n, []):
         if tid not in confirmed:
             continue  # jamais sur le terrain : steward, ramasseur, public...
@@ -586,12 +647,16 @@ for n in range(N_S):
             cv2.putText(frame, "ARB", (int(x1), int(y1) - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.4, REF_COL, 1, cv2.LINE_AA)
             continue
         team = team_of[tid]
+        if gid < 0:   # aucune place libre parmi les 22 emplacements : jamais dans positions.csv
+            wr_un.writerow([n * STRIDE, round(n * STRIDE / fps, 3), gid, tid, team, 0, int(ins), x1, y1, x2, y2, round(fx, 1), round(fy, 1), *xr, c])
+            cv2.rectangle(frame, (int(x1), int(y1)), (int(x2), int(y2)), (120, 120, 120), 1)
+            continue
         wr.writerow([n * STRIDE, round(n * STRIDE / fps, 3), gid, tid, team, int(gid > 0), int(ins), x1, y1, x2, y2, round(fx, 1), round(fy, 1), *xr, c])
         col = TEAM_COL[team] if gid > 0 else (230, 230, 230)   # gris clair : piste excédentaire, non fiable
         cv2.rectangle(frame, (int(x1), int(y1)), (int(x2), int(y2)), col, 2 if ins else 1)  # trait fin : sorti du terrain, suivi conservé
         cv2.putText(frame, ("?" if gid < 0 else "") + str(abs(gid)) + ("" if ins else " hors"), (int(x1), int(y1) - 4),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 1, cv2.LINE_AA)
-    for ln in (top, bot):  # limites utilisées, pour vérification visuelle
+    for ln in (top, bot, goal):  # limites utilisées, pour vérification visuelle
         if ln is not None:
             cv2.line(frame, (0, int(ln[1])), (W, int(ln[0] * W + ln[1])), (150, 150, 0), 1)
     if writer is not None:
@@ -603,4 +668,5 @@ if writer is not None:
     writer.release()
 f.close()
 fr_.close()
+fr_un.close()
 print("terminé")
