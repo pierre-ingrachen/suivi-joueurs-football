@@ -21,6 +21,7 @@ ap.add_argument("video"); ap.add_argument("folder")
 ap.add_argument("--gap", type=int, default=125, help="écart max (frames) pour recoller deux pistes")
 ap.add_argument("--dist0", type=float, default=60.0); ap.add_argument("--dist-per-frame", type=float, default=3.0)
 ap.add_argument("--no-video", action="store_true")
+ap.add_argument("--min-pitch-frac", type=float, default=0.5, help="part minimale de frames avec les pieds sur le terrain pour qu'une piste soit un joueur (écarte stadiers/public)")
 ap.add_argument("--stride", type=int, default=None, help="pas d'échantillonnage utilisé par track_raw.py (défaut : lu dans meta.json)")
 ap.add_argument("--roster", type=int, default=10, help="joueurs de champ par équipe (les gardiens ont leur propre emplacement) ; 0 = pas de contrainte d'effectif")
 ap.add_argument("--new-dist", type=float, default=400.0, help="au-delà, une piste qui apparaît est un nouveau joueur (si l'effectif n'est pas complet)")
@@ -266,7 +267,7 @@ def feet_inside(fx, fy, top, bot, goal=None):
         return False
     if bot is not None and fy > bot[0] * fx + bot[1] + TOL:
         return False
-    if goal is not None and goal[2] * (fy - (goal[0] * fx + goal[1])) < -TOL:   # derrière la ligne de but
+    if goal is not None and goal[2] * (fy - (goal[0] * fx + goal[1])) < -8:   # derrière la ligne de but
         return False
     return True
 
@@ -418,9 +419,11 @@ for t_, pl in track_pos.items():
 print("pistes de personnel (immobiles au bord) :", len(staff))
 TEAM_NAME = {"J": "jaune", "S": "sombre", "Oo": "gardien_orange", "Ov": "gardien_vert", "R": "arbitre"}
 n_total = {tid: len(v) for tid, v in blue.items()}
-# confirmée : >=10 frames pieds sur le terrain ET >=30 % de sa durée sur le terrain
+# confirmée : >=10 frames pieds sur le terrain ET >= --min-pitch-frac (50 %) de sa durée sur le terrain
 # (un joueur sorti pour une touche reste confirmé ; un steward posé sur la ligne ne l'est pas)
-confirmed = {tid for tid, c in on_pitch_count.items() if c >= MIN_ON_PITCH and c >= 0.3 * n_total[tid]}
+# gardiens (maillot ni jaune ni sombre) : exigence plus forte, des stewards en gilet vert/orange passent sinon pour un gardien -> >= 3 s sur le terrain
+confirmed = {tid for tid, c in on_pitch_count.items()
+             if c >= (sc(75, 10) if cls_of.get(tid) in ("Oo", "Ov") else MIN_ON_PITCH) and c >= args.min_pitch_frac * n_total[tid]}
 staff &= confirmed
 print("pistes confirmées :", len(confirmed), "sur", len(blue))
 
