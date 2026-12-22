@@ -672,4 +672,6 @@ if writer is not None:
 f.close()
 fr_.close()
 fr_un.close()
+np.save(folder / "cam.npy", np.array(M))
+json.dump([[None if l is None else [float(v) for v in l] for l in ls] for ls in lines], open(folder / "lines.json", "w"))   # (haut, bas, but) par frame échantillonnée   # mouvement de caméra cumulé (une matrice 3x3 par frame échantillonnée), pour le suivi de la balle
 print("terminé")
