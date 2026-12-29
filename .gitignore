@@ -13,5 +13,7 @@ out_*/
 finetuning/*/
 *.log
 demo_*/
-# seuls poids suivis : le modèle fine-tuné
+# seuls poids suivis : modèle d'origine et modèles fine-tunés
 !finetuning/yolo11l_foot.pt
+!finetuning/yolo11l_foot_v2.pt
+!/yolo11l.pt
