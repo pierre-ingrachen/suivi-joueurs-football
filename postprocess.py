@@ -423,9 +423,14 @@ for tid_, seq in per_track.items():
         segs = [(r_[0], r_[1]) for r_ in merged]
     n_split += max(len(segs) - 1, 0)
     starts = [st for _c, st in segs]
+    # ... et après une absence de plus d'une seconde : le suivi peut « ressusciter » un id sur une autre personne
+    last_n = None; last_k = None; part = -1
     for n_, _c in seq:
         k_ = max([i_ for i_, st in enumerate(starts) if st <= n_], default=0)
-        sub_of[(n_, tid_)] = tid_ * 100 + k_
+        if k_ != last_k or n_ - last_n > sc(25):
+            part += 1
+        last_n, last_k = n_, k_
+        sub_of[(n_, tid_)] = tid_ * 100 + part
 print("coupures de pistes (changement de couleur) :", n_split)
 
 rows2 = defaultdict(list)
@@ -568,12 +573,40 @@ for tid in staff:
 # c'est forcément l'un des emplacements libres (joueur actuellement hors champ ou masqué), le plus plausible par la position ;
 # on ne crée un nouvel emplacement que si l'effectif n'est pas complet et qu'aucun emplacement libre n'est plausible.
 if args.roster:
-    group = {tid: tid for tid in info}   # l'effectif fait lui-même le recollage : on repart des pistes individuelles
+    # L'effectif fait le recollage, mais on garde d'abord les suites évidentes : coupure de moins d'une seconde, reprise tout
+    # près, et aucun autre candidat d'un côté comme de l'autre. Sans cela, un joueur isolé peut changer de numéro.
+    sure = []
+    for A in info:
+        for B in info:
+            if A == B or info[A]["ref"] or info[B]["ref"] or info[A]["team"] != info[B]["team"]:
+                continue
+            if min(len(info[A]["frames"]), len(info[B]["frames"])) < sc(25):   # boîte en double ou fragment : pas une preuve
+                continue
+            gap = info[B]["a"] - info[A]["b"]
+            d = float(np.linalg.norm(info[A]["p1"] - info[B]["p0"]))
+            if -sc(4) <= gap <= sc(25) and d <= 30 + 4 * STRIDE * max(gap, 0) and len(info[A]["frames"] & info[B]["frames"]) <= OVERLAP_MAX:
+                sure.append((d, A, B))
+    group = {tid: tid for tid in info}
+    n_sure = 0
+    for d, A, B in sorted(sure):
+        rival = any((a == A) != (b == B) and e <= 2 * d + 40 for e, a, b in sure)
+        ga, gb = group[A], group[B]
+        fa = set().union(*(info[t]["frames"] for t in info if group[t] == ga))
+        fb = set().union(*(info[t]["frames"] for t in info if group[t] == gb))
+        if rival or ga == gb or len(fa & fb) > OVERLAP_MAX:
+            continue
+        for t in info:
+            if group[t] == gb:
+                group[t] = ga
+        n_sure += 1
+    print("recollages évidents conservés :", n_sure)
     grp = {}
     for tid, g in group.items():
         d = grp.setdefault(g, dict(a=10**9, b=-1, p0=None, p1=None, ref=info[tid]["ref"], team=info[tid]["team"], mem=[]))
         d["mem"].append(tid)
-        d["frames"], d["pos"], d["fl"] = info[tid]["frames"], info[tid]["pos"], info[tid]["fl"]
+        d["frames"] = d.get("frames", set()) | info[tid]["frames"]
+        d["pos"] = {**d.get("pos", {}), **info[tid]["pos"]}
+        d["fl"] = sorted(d["pos"])
         if info[tid]["a"] < d["a"]:
             d["a"], d["p0"] = info[tid]["a"], info[tid]["p0"]
         if info[tid]["b"] > d["b"]:
