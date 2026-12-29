@@ -1,0 +1,101 @@
+# Suivi des joueurs de football : PSG - Inter, finale de la Ligue des champions
+
+Détection et suivi des joueurs et de la balle sur la « Tactical Cam » du match (1920x1080, 25 fps), avec pour objectif une feuille de statistiques par joueur sur le match entier.
+
+## État du projet
+
+| Brique | État |
+|---|---|
+| Détection des joueurs, arbitres, gardiens, balle | fonctionne (YOLO11l fine-tuné) |
+| Suivi et numéros 1 à 22 | fonctionne sur des extraits de 30 à 90 s ; des échanges de numéros subsistent |
+| Couleurs des équipes | mesurées au coup d'envoi ; testé sur ce seul match |
+| Suivi de la balle | position en partie interpolée |
+| Passes et feuille de statistiques | **pas encore implémentées** |
+| Match entier | **pas encore traité** |
+
+Aucune vérité terrain complète n'existe : les chiffres ci-dessous sont des mesures de cohérence ou des contrôles à l'oeil, pas une précision.
+
+## Installation
+
+```sh
+pip install -r requirements.txt   # et ffmpeg
+```
+
+La vidéo du match n'est pas fournie. La placer à la racine du dépôt (son nom doit contenir `Tactical`).
+
+`run_extrait.sh` et les scripts de `finetuning/` définissent `PY` avec le chemin d'un environnement Python local : l'adapter à sa machine.
+
+## Utilisation
+
+```sh
+sh run_extrait.sh DEBUT_SECONDES DUREE_SECONDES NOM
+```
+
+Résultats dans `out_NOM/` :
+
+| Fichier | Contenu |
+|---|---|
+| `positions22.csv` | position de chaque numéro à chaque image traitée |
+| `absences.csv` | numéros absents et motif (hors champ, perdu) |
+| `arbitres.csv` | arbitres, mis de côté |
+| `ball.csv` | balle, avec son état (détectée, interpolée, perdue) |
+| `tracking.mp4`, `ball_tracking.mp4` | vidéos de contrôle |
+
+Pour corriger un échange de numéros : créer `out_NOM/corrections.csv` (une ligne `seconde,a,b`), puis relancer `suivi22.py` et `track_ball.py`.
+
+## Méthodes
+
+1. **Détection et suivi** (`track_raw.py`) : YOLO11l, images en 1920 px, BoT-SORT avec ré-identification et compensation du mouvement de caméra (`botsort_foot.yaml`).
+2. **Couleurs du match** (`calib_match.py`, `colors.py`) : couleur médiane du torse, pelouse retirée, mesurée au coup d'envoi. Aucune couleur d'équipe n'est écrite en dur dans ce mode.
+3. **Règles métier** (`postprocess.py`) :
+   - lignes de touche et de but détectées à chaque image ; la position des pieds décide si une personne est sur le terrain ;
+   - pistes coupées quand la couleur du maillot change ou après une absence de plus d'une seconde ;
+   - effectif fixe de 22 (10 joueurs de champ et 1 gardien par équipe) ;
+   - mouvement de caméra cumulé par flot optique, pour comparer les positions.
+4. **Numéros 1 à 22** (`suivi22.py`) : un joueur absent garde son numéro.
+5. **Balle** (`ball_detect.py`, `track_ball.py`) : candidats à très bas seuil, seconde passe sur un recadrage agrandi, trajectoire choisie par programmation dynamique ; les points fixes (point de penalty) sont écartés. `--shoes` pénalise les chaussures prises pour la balle. `--keeper` (balle dans les mains du gardien) est désactivé : il a produit une fausse prise sur un joueur de champ.
+
+`postprocess.py` produit aussi les positions dans un repère compensé de la caméra, mais **pas encore en mètres** (pas d'homographie).
+
+## Modèles
+
+| Fichier | Description |
+|---|---|
+| `yolo11l.pt` | poids COCO d'origine ([Ultralytics](https://github.com/ultralytics/ultralytics), licence AGPL-3.0) |
+| `finetuning/yolo11l_foot.pt` | fine-tuné sur 1000 images ; **utilisé par `run_extrait.sh`** |
+| `finetuning/yolo11l_foot_v2.pt` | fine-tuné sur le dataset complet ; en cours d'évaluation |
+
+Classes des modèles fine-tunés : joueur, gardien, arbitre, balle. Données : [va-sah7v/football-eitpt](https://universe.roboflow.com/va-sah7v/football-eitpt) (Roboflow). Entraînement : `finetuning/train_colab.ipynb` (Colab, images en 960 px, 30 époques).
+
+Premier modèle, sur sa validation (150 images) : mAP50 0,74 ; joueur : précision 0,81, rappel 0,86 ; rappel du gardien 0,70, de l'arbitre 0,75, de la balle 0,50.
+
+Comparaison sur trois extraits, nombre d'images où la balle est détectée (non vérifié à l'oeil) :
+
+| Extrait | Premier modèle | v2 |
+|---|---|---|
+| 750 images | 448 | 523 |
+| 750 images | 370 | 443 |
+| 375 images | 159 | 205 |
+
+## Autres scripts
+
+| Fichier | Rôle |
+|---|---|
+| `eval_tracks.py`, `diag_ids.py` | mesures de fragmentation des pistes (prévus pour 1500 images sans sous-échantillonnage) |
+| `track_players.py` | première version du suivi (historique) |
+| `finetuning/track_ft.py` | suivi sans règles métier, pour comparaison |
+| `finetuning/compare.sh`, `finetuning/run_keeper.sh` | essais comparatifs sur des extraits donnés |
+
+## Pistes écartées
+
+- ByteTrack : remplacé par BoT-SORT (pas de compensation du mouvement de caméra).
+- Recoller les pistes avec un écart plus long : risque de lier deux joueurs différents.
+- Recadrage agrandi autour du gardien pour voir la balle dans ses mains : au mieux 4 images sur 41.
+- Identités dans un amas de joueurs (célébration de but) : non fiables.
+
+## Limites et suite
+
+- Échanges entre joueurs proches de même couleur non détectés.
+- Changements de joueurs, mi-temps et plans hors jeu non gérés.
+- À faire : détection des passes, comptage de référence à la main, remise à zéro des identités à chaque coup d'envoi, traitement du match par morceaux.
+- Calcul : environ 15 h estimées pour le match entier sur un MacBook Air M5, une image sur deux.
