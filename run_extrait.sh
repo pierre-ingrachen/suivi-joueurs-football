@@ -2,7 +2,7 @@
 # Traitement complet d'un extrait. Usage : sh run_extrait.sh DEBUT_SECONDES DUREE_SECONDES NOM
 set -e
 cd "$(dirname "$0")"
-PY="../TP2-20261201/.venv/bin/python"; M=finetuning/yolo11l_foot.pt; V=data/$3.mp4; D=out_$3
+PY="../TP2-20261201/.venv/bin/python"; M=finetuning/yolo11l_foot_v2.pt; V=data/$3.mp4; D=out_$3
 mkdir -p data $D
 [ -f match_colors.json ] || $PY calib_match.py *Tactical*.mp4 --model $M
 ffmpeg -v error -y -ss $1 -i *Tactical*.mp4 -frames:v $(($2 * 25)) -an -c:v libx264 -crf 16 $V

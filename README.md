@@ -62,8 +62,8 @@ Pour corriger un échange de numéros : créer `out_NOM/corrections.csv` (une li
 | Fichier | Description |
 |---|---|
 | `yolo11l.pt` | poids COCO d'origine ([Ultralytics](https://github.com/ultralytics/ultralytics), licence AGPL-3.0) |
-| `finetuning/yolo11l_foot.pt` | fine-tuné sur 1000 images ; **utilisé par `run_extrait.sh`** |
-| `finetuning/yolo11l_foot_v2.pt` | fine-tuné sur le dataset complet ; en cours d'évaluation |
+| `finetuning/yolo11l_foot.pt` | fine-tuné sur 1000 images (ancien, conservé) |
+| `finetuning/yolo11l_foot_v2.pt` | fine-tuné sur le dataset complet ; **utilisé par `run_extrait.sh`** |
 
 Classes des modèles fine-tunés : joueur, gardien, arbitre, balle. Données : [va-sah7v/football-eitpt](https://universe.roboflow.com/va-sah7v/football-eitpt) (Roboflow). Entraînement : `finetuning/train_colab.ipynb` (Colab, images en 960 px, 30 époques).
 

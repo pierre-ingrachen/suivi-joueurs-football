@@ -248,6 +248,7 @@ PROTO = {}   # "J" (équipe au maillot le plus clair), "S" (l'autre), "R" (arbit
 TEAM_RADIUS = {}
 SAME_COLOR = 25     # distance Lab sous laquelle deux mesures sont la même couleur
 STABLE_LEN, STABLE_FRAC = 75, 0.7   # piste « stable » dans un rôle : >= 3 s (frames d'origine) et >= 70 % de ses détections
+GK_FRAC = 0.3   # gardien : le modèle hésite avec « joueur » ; la couleur loin des deux équipes et de l'arbitre suffit à trancher
 
 
 def dist_to(lab, key):
@@ -278,7 +279,8 @@ def calibrate(feats, model_cls):
     for seq in tracks.values():
         for role, out in stable.items():
             labs = [l for c, l in seq if c == role]
-            if len(labs) >= sc(STABLE_LEN) * STABLE_FRAC and len(labs) >= STABLE_FRAC * len(seq):
+            frac = GK_FRAC if role == "goalkeeper" else STABLE_FRAC
+            if len(labs) >= sc(STABLE_LEN) * STABLE_FRAC and len(labs) >= frac * len(seq):
                 med = np.median(labs, axis=0)
                 if all(float(np.linalg.norm(med - PROTO[k][0])) > TEAM_RADIUS[k] for k in ("J", "S")):
                     out.append((len(labs), med))
@@ -290,7 +292,7 @@ def calibrate(feats, model_cls):
         PROTO["R"] = [np.float32(match["R"][0])]
     gk = []   # au plus deux couleurs de gardien, les pistes les plus longues d'abord
     for _n, m in sorted(stable["goalkeeper"], key=lambda q: -q[0]):
-        if len(gk) < 2 and all(float(np.linalg.norm(m - g)) > 15 for g in gk):
+        if len(gk) < 2 and all(float(np.linalg.norm(m - g)) > 15 for g in gk) and dist_to(m, "R") > 15:
             gk.append(m)
     for i, m in enumerate(gk):
         PROTO[f"G{i + 1}"] = [m]
