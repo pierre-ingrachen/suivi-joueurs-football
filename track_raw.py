@@ -39,10 +39,13 @@ out.mkdir(parents=True, exist_ok=True)
 
 
 model = YOLO(a.model)
+# modèle fine-tuné (classes player / goalkeeper / referee) : on garde la classe de chaque détection ; sinon, personnes COCO
+FT = "referee" in model.names.values()
+CLASSES = [k for k, v in model.names.items() if v in ("player", "goalkeeper", "referee")] if FT else [0]
 cap = cv2.VideoCapture(a.video)
 f = open(out / "raw.csv", "w", newline="")
 wr = csv.writer(f)
-wr.writerow(["frame", "id", "x1", "y1", "x2", "y2", "conf"])
+wr.writerow(["frame", "id", "x1", "y1", "x2", "y2", "conf"] + (["classe"] if FT else []))
 n = 0
 done = 0
 t0 = time.time()
@@ -55,11 +58,11 @@ while True:
     ok, frame = cap.read()
     if not ok:
         break
-    res = model.track(frame, persist=True, classes=[0], conf=a.conf, imgsz=a.imgsz,
+    res = model.track(frame, persist=True, classes=CLASSES, conf=a.conf, imgsz=a.imgsz,
                       tracker=a.tracker, device=DEVICE, verbose=False)[0]
     if res.boxes.id is not None:
-        for (x1, y1, x2, y2), tid, c in zip(res.boxes.xyxy.tolist(), res.boxes.id.int().tolist(), res.boxes.conf.tolist()):
-            wr.writerow([n, tid, round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1), round(c, 3)])
+        for (x1, y1, x2, y2), tid, c, k in zip(res.boxes.xyxy.tolist(), res.boxes.id.int().tolist(), res.boxes.conf.tolist(), res.boxes.cls.int().tolist()):
+            wr.writerow([n, tid, round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1), round(c, 3)] + ([model.names[k]] if FT else []))
     n += 1
     done += 1
     if done % 25 == 0:

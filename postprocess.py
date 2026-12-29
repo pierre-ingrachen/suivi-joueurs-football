@@ -15,6 +15,8 @@ from collections import defaultdict, deque
 import cv2
 import numpy as np
 
+from colors import shirt_lab
+
 import argparse
 ap = argparse.ArgumentParser()
 ap.add_argument("video"); ap.add_argument("folder")
@@ -25,6 +27,7 @@ ap.add_argument("--min-pitch-frac", type=float, default=0.5, help="part minimale
 ap.add_argument("--stride", type=int, default=None, help="pas d'échantillonnage utilisé par track_raw.py (défaut : lu dans meta.json)")
 ap.add_argument("--roster", type=int, default=10, help="joueurs de champ par équipe (les gardiens ont leur propre emplacement) ; 0 = pas de contrainte d'effectif")
 ap.add_argument("--new-dist", type=float, default=400.0, help="au-delà, une piste qui apparaît est un nouveau joueur (si l'effectif n'est pas complet)")
+ap.add_argument("--colors", default=None, help="couleurs du match (calib_match.py) ; sans ce fichier, les équipes sont apprises sur l'extrait")
 args = ap.parse_args()
 video, folder = args.video, args.folder
 from pathlib import Path
@@ -40,8 +43,11 @@ def sc(v, mini=1):
 
 # ---------------------------------------------------------------- lecture des détections brutes
 rows = defaultdict(list)
+model_cls = {}   # (frame, id) -> classe donnée par le modèle fine-tuné (vide avec le modèle d'origine)
 with open(folder / "raw.csv") as fh:
     for r in csv.DictReader(fh):
+        if r.get("classe"):
+            model_cls[(int(r["frame"]) // STRIDE, int(r["id"]))] = r["classe"]
         rows[int(r["frame"]) // STRIDE].append((int(r["id"]), *(float(r[k]) for k in ("x1", "y1", "x2", "y2", "conf"))))
 
 cap = cv2.VideoCapture(video)
@@ -209,45 +215,25 @@ def goal_line(L, raw_green, shape, top):
 
 
 # ---------------------------------------------------------------- couleur du maillot
-def light_blue_fraction(frame, box):
-    x1, y1, x2, y2 = map(int, box)
-    h = y2 - y1
-    crop = frame[max(y1 + int(0.15 * h), 0):max(y1 + int(0.55 * h), 1), max(x1, 0):max(x2, 1)]
-    if crop.size == 0:
-        return 0.0
-    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-    m = cv2.inRange(hsv, (85, 40, 130), (110, 255, 255))  # bleu clair (hors vert pelouse H<85)
-    return float(m.mean() / 255)
-
-
-def yellow_fraction(frame, box):
-    x1, y1, x2, y2 = map(int, box)
-    h = y2 - y1
-    crop = frame[max(y1 + int(0.15 * h), 0):max(y1 + int(0.55 * h), 1), max(x1, 0):max(x2, 1)]
-    if crop.size == 0:
-        return 0.0
-    m = cv2.inRange(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV), (18, 90, 110), (35, 255, 255))
-    return float(m.mean() / 255)
-
-
 def jersey_feats(frame, box):
     """(jaune, sombre, bleu clair) : fractions de pixels sur le torse central (25-75 % de la largeur, 20-50 % de la hauteur)."""
     x1, y1, x2, y2 = box
     w, h = x2 - x1, y2 - y1
     c = frame[max(int(y1 + .2 * h), 0):max(int(y1 + .5 * h), 1), max(int(x1 + .25 * w), 0):max(int(x2 - .25 * w), 1)]
     if c.size == 0:
-        return (0.0, 0.0, 0.0, -1.0)
+        return (0.0, 0.0, 0.0, -1.0, None)
     hsv = cv2.cvtColor(c, cv2.COLOR_BGR2HSV)
     yel = cv2.inRange(hsv, (18, 90, 110), (35, 255, 255)).mean() / 255
     dark = float((hsv[..., 2] < 90).mean())
     blue = cv2.inRange(hsv, (85, 40, 130), (110, 255, 255)).mean() / 255
     m = (hsv[..., 1] > 80) & (hsv[..., 2] > 100)
     hue = float(np.median(hsv[..., 0][m])) if m.sum() >= 5 else -1.0
-    return (float(yel), dark, float(blue), hue)
+    lab = shirt_lab(frame, box)
+    return (float(yel), dark, float(blue), hue, lab)
 
 
 def det_class(f):
-    yel, dark, blue, _hue = f
+    yel, dark, blue = f[:3]
     if blue > 0.15:
         return "R"
     if yel > 0.5:
@@ -255,6 +241,84 @@ def det_class(f):
     if dark > 0.15 and yel < 0.15:
         return "S"
     return "O"
+
+
+# Avec le modèle fine-tuné, aucune couleur n'est écrite à l'avance : elles sont apprises sur chaque vidéo (calibrate).
+PROTO = {}   # "J" (équipe au maillot le plus clair), "S" (l'autre), "R" (arbitre), "G1"/"G2" (gardiens) -> couleurs Lab
+TEAM_RADIUS = {}
+SAME_COLOR = 25     # distance Lab sous laquelle deux mesures sont la même couleur
+STABLE_LEN, STABLE_FRAC = 75, 0.7   # piste « stable » dans un rôle : >= 3 s (frames d'origine) et >= 70 % de ses détections
+
+
+def dist_to(lab, key):
+    return min((float(np.linalg.norm(lab - c)) for c in PROTO.get(key, [])), default=float("inf"))
+
+
+def calibrate(feats, model_cls):
+    players = np.array([f[4] for k, f in feats.items() if model_cls.get(k) == "player" and f[4] is not None], np.float32)
+    cv2.setRNGSeed(0)
+    _c, lbl, cen = cv2.kmeans(players, 2, None, (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 50, 0.5), 10, cv2.KMEANS_PP_CENTERS)
+    order = np.argsort(-cen[:, 0])   # L décroissante : J = maillot clair, S = maillot foncé
+    for key, i in zip(("J", "S"), order):
+        PROTO[key] = [cen[i]]
+        TEAM_RADIUS[key] = float(np.percentile(np.linalg.norm(players[lbl.ravel() == i] - cen[i], axis=1), 95))
+    match = json.loads(Path(args.colors).read_text()) if args.colors else None
+    if match:   # équipes et arbitre mesurés au coup d'envoi : J = équipe à gauche à ce moment, S = à droite
+        for key in ("J", "S"):
+            PROTO[key] = [np.float32(match[key][0])]
+        # la tolérance vient de l'extrait : en jeu (flou, ombres) les maillots varient bien plus qu'à l'arrêt
+        d = np.stack([np.linalg.norm(players - PROTO[k][0], axis=1) for k in ("J", "S")])
+        for i, key in enumerate(("J", "S")):
+            TEAM_RADIUS[key] = float(np.percentile(d[i][d.argmin(axis=0) == i], 95))
+    tracks = defaultdict(list)
+    for (n_, t_), f_ in feats.items():
+        if f_[4] is not None:
+            tracks[t_].append((model_cls.get((n_, t_)), f_[4]))
+    stable = {"referee": [], "goalkeeper": []}
+    for seq in tracks.values():
+        for role, out in stable.items():
+            labs = [l for c, l in seq if c == role]
+            if len(labs) >= sc(STABLE_LEN) * STABLE_FRAC and len(labs) >= STABLE_FRAC * len(seq):
+                med = np.median(labs, axis=0)
+                if all(float(np.linalg.norm(med - PROTO[k][0])) > TEAM_RADIUS[k] for k in ("J", "S")):
+                    out.append((len(labs), med))
+    if stable["referee"]:
+        # une seule couleur d'arbitre : celle qui rassemble le plus de détections parmi les pistes stables
+        ref = max((m for _n, m in stable["referee"]), key=lambda c: sum(n for n, m in stable["referee"] if np.linalg.norm(m - c) < SAME_COLOR))
+        PROTO["R"] = [np.median([m for _n, m in stable["referee"] if np.linalg.norm(m - ref) < SAME_COLOR], axis=0)]
+    if match and match["R"]:
+        PROTO["R"] = [np.float32(match["R"][0])]
+    gk = []   # au plus deux couleurs de gardien, les pistes les plus longues d'abord
+    for _n, m in sorted(stable["goalkeeper"], key=lambda q: -q[0]):
+        if len(gk) < 2 and all(float(np.linalg.norm(m - g)) > 15 for g in gk):
+            gk.append(m)
+    for i, m in enumerate(gk):
+        PROTO[f"G{i + 1}"] = [m]
+    for k, v in PROTO.items():
+        print("couleur apprise", k, "Lab", [[int(x) for x in c] for c in v], "rayon %.0f" % TEAM_RADIUS[k] if k in TEAM_RADIUS else "")
+
+
+def role_class(f, cls):
+    """Classe d'une détection. Sans classe modèle : règles de couleur de ce match. Avec : le modèle propose arbitre (R) ou
+    gardien (G) ; si le maillot ressemble davantage à celui d'une équipe qu'à toute autre référence, c'est un joueur."""
+    if cls is None:
+        return det_class(f)
+    lab = f[4]
+    if lab is None:
+        return "O"
+    team = min(("J", "S"), key=lambda k: dist_to(lab, k))
+    dt = dist_to(lab, team)
+    if cls in ("referee", "goalkeeper"):
+        other = min((dist_to(lab, k) for k in ("R", "G1", "G2")), default=float("inf"))
+        if dt <= 1.5 * TEAM_RADIUS[team] and dt < other:   # même tolérance que pour un « joueur »
+            return team
+        return "R" if cls == "referee" else "G"
+    if dt > TEAM_RADIUS[team]:   # maillot éloigné des deux équipes : un « joueur » peut être un gardien ou l'arbitre mal classé
+        gk = min(dist_to(lab, "G1"), dist_to(lab, "G2"))
+        ref = dist_to(lab, "R")
+        if min(gk, ref) < min(dt, SAME_COLOR):
+            return "G" if gk < ref else "R"
+    return team if dt <= 1.5 * TEAM_RADIUS[team] else "O"
 
 
 # ---------------------------------------------------------------- passage A : lignes + couleurs + position des pieds
@@ -323,13 +387,16 @@ for n in range(N_S):
     if n % 100 == 0:
         print("passage A", n, flush=True)
 
+if model_cls:
+    calibrate(feats, model_cls)
+
 # ---------------------------------------------------------------- découpage des pistes quand la couleur du maillot change
 # Le suivi peut échanger deux personnes proches (joueur <-> arbitre, joueur sombre <-> joueur jaune) : on coupe la piste
 # là où la couleur change durablement, chaque morceau devient une piste à part (recollée ensuite par l'effectif).
 SPLIT_WIN, SPLIT_MIN = sc(7, 2), sc(8, 3)
 per_track = defaultdict(list)
 for (n_, tid_), f_ in feats.items():
-    per_track[tid_].append((n_, det_class(f_)))
+    per_track[tid_].append((n_, role_class(f_, model_cls.get((n_, tid_)))))
 sub_of = {}   # (frame, tid) -> sous-piste
 n_split = 0
 for tid_, seq in per_track.items():
@@ -366,11 +433,12 @@ for n_, lst in rows.items():
     for tid_, x1, y1, x2, y2, c_ in lst:
         rows2[n_].append((sub_of[(n_, tid_)], x1, y1, x2, y2, c_))
 rows = rows2
+model_cls = {(n_, sub_of[(n_, t_)]): v_ for (n_, t_), v_ in model_cls.items()}
 feats = {(n_, sub_of[(n_, t_)]): f_ for (n_, t_), f_ in feats.items()}
 on_pitch = {(n_, sub_of[(n_, t_)]): v_ for (n_, t_), v_ in on_pitch.items()}
 blue, yellow = defaultdict(list), defaultdict(list)
 on_pitch_count = defaultdict(int)
-for (n_, t_), (yl_, dk_, bl_, _h) in sorted(feats.items()):
+for (n_, t_), (yl_, dk_, bl_, _h, _lab) in sorted(feats.items()):
     blue[t_].append(bl_); yellow[t_].append(yl_)
     on_pitch_count[t_] += on_pitch[(n_, t_)]
 cls_of = {}   # classe de piste : médiane des classes par détection
@@ -378,20 +446,44 @@ for t_ in blue:
     cs = [det_class(feats[k_]) for k_ in feats if k_[1] == t_] if False else None
 by_t = defaultdict(list)
 for (n_, t_), f_ in feats.items():
-    by_t[t_].append(det_class(f_))
+    by_t[t_].append(role_class(f_, model_cls.get((n_, t_))))
 def track_class(cl):
     for want in ("R", "J", "S"):          # priorité aux classes décisives présentes dans au moins 30 % des détections
         if cl.count(want) >= 0.3 * len(cl):
             return want
     return "O"
-cls_of = {t_: track_class(cl) for t_, cl in by_t.items()}
+def model_track_class(cl, fs):
+    for want in ("R", "G"):
+        if cl.count(want) >= 0.3 * len(cl):
+            return "O" if want == "G" else want
+    j, s = cl.count("J"), cl.count("S")
+    if j != s:
+        return "J" if j > s else "S"
+    labs = [f[4] for f in fs if f[4] is not None]   # joueur sans couleur nette : équipe la plus proche
+    return min(("J", "S"), key=lambda k: dist_to(np.median(labs, axis=0), k)) if labs else "J"
+if model_cls:
+    fs_t = defaultdict(list)
+    for (n_, t_), f_ in feats.items():
+        fs_t[t_].append(f_)
+    cls_of = {t_: model_track_class(cl, fs_t[t_]) for t_, cl in by_t.items()}
+else:
+    cls_of = {t_: track_class(cl) for t_, cl in by_t.items()}
 hues = defaultdict(list)
 for (n_, t_), f_ in feats.items():
     if f_[3] >= 0:
         hues[t_].append(f_[3])
+labs_t = defaultdict(list)
+for (n_, t_), f_ in feats.items():
+    if f_[4] is not None:
+        labs_t[t_].append(f_[4])
 for t_, c_ in list(cls_of.items()):
-    if c_ == "O":   # maillot ni jaune ni sombre (gardien) : orange (teinte < 25) ou vert
-        cls_of[t_] = "Oo" if hues[t_] and np.median(hues[t_]) < 25 else "Ov"
+    if c_ != "O":   # ni équipe ni arbitre : gardien
+        continue
+    if model_cls:
+        second = bool(labs_t[t_]) and dist_to(np.median(labs_t[t_], axis=0), "G2") < dist_to(np.median(labs_t[t_], axis=0), "G1")
+    else:
+        second = not (hues[t_] and np.median(hues[t_]) < 25)
+    cls_of[t_] = "G2" if second else "G1"
 is_ref = {t_: c_ == "R" for t_, c_ in cls_of.items()}
 import math
 # Personnel : lent (< 25 px/s dans le repère de référence) et collé à une ligne de touche (< 40 px) => steward / photographe.
@@ -417,13 +509,13 @@ for t_, pl in track_pos.items():
     if speed_ < 25 and d_ and float(np.median(d_)) < 40:
         staff.add(t_)
 print("pistes de personnel (immobiles au bord) :", len(staff))
-TEAM_NAME = {"J": "jaune", "S": "sombre", "Oo": "gardien_orange", "Ov": "gardien_vert", "R": "arbitre"}
+TEAM_NAME = {"J": "equipe_1", "S": "equipe_2", "G1": "gardien_1", "G2": "gardien_2", "R": "arbitre"}   # equipe_1 = maillot le plus clair
 n_total = {tid: len(v) for tid, v in blue.items()}
 # confirmée : >=10 frames pieds sur le terrain ET >= --min-pitch-frac (50 %) de sa durée sur le terrain
 # (un joueur sorti pour une touche reste confirmé ; un steward posé sur la ligne ne l'est pas)
 # gardiens (maillot ni jaune ni sombre) : exigence plus forte, des stewards en gilet vert/orange passent sinon pour un gardien -> >= 3 s sur le terrain
 confirmed = {tid for tid, c in on_pitch_count.items()
-             if c >= (sc(75, 10) if cls_of.get(tid) in ("Oo", "Ov") else MIN_ON_PITCH) and c >= args.min_pitch_frac * n_total[tid]}
+             if c >= (sc(75, 10) if cls_of.get(tid) in ("G1", "G2") else MIN_ON_PITCH) and c >= args.min_pitch_frac * n_total[tid]}
 staff &= confirmed
 print("pistes confirmées :", len(confirmed), "sur", len(blue))
 
@@ -539,7 +631,7 @@ if args.roster:
                 best, best_cost = sl, c
         return best, best_cost
 
-    for team, cap_team in (("jaune", args.roster), ("sombre", args.roster), ("gardien_orange", 1), ("gardien_vert", 1)):   # gardiens = maillot ni jaune ni sombre
+    for team, cap_team in (("equipe_1", args.roster), ("equipe_2", args.roster), ("gardien_1", 1), ("gardien_2", 1)):   # gardiens = maillot ni jaune ni sombre
         for g_ in [g for g, d in grp.items() if not d["ref"] and d["team"] == team and all(m in staff for m in d["mem"])]:
             slot_of[g_] = -g_   # personnel : ne prend pas d'emplacement
         # 1) on place d'abord les pistes les plus longues (les plus fiables), puis les fragments dans les « trous » des emplacements
@@ -622,8 +714,10 @@ wr_ref.writerow([c for c in COLS if c != "equipe"])
 fr_un = open(folder / "non_assignes.csv", "w", newline="")   # pistes sans emplacement (hors des 22) : écartées de positions.csv
 wr_un = csv.writer(fr_un)
 wr_un.writerow(COLS)
-TEAM_COL = {"jaune": (0, 230, 255), "sombre": (255, 90, 0), "gardien_orange": (0, 140, 255), "gardien_vert": (0, 200, 0)}   # BGR : jaune / bleu (équipe en maillot sombre)
+TEAM_COL = {"equipe_1": (0, 230, 255), "equipe_2": (255, 90, 0), "gardien_1": (0, 140, 255), "gardien_2": (0, 200, 0)}   # BGR : couleurs de dessin, sans lien avec les maillots
 REF_COL = (200, 200, 200)
+if PROTO and PROTO["J"][0][0] < PROTO["S"][0][0]:   # case jaune pour le maillot le plus clair, bleue pour l'autre
+    TEAM_COL["equipe_1"], TEAM_COL["equipe_2"] = TEAM_COL["equipe_2"], TEAM_COL["equipe_1"]
 team_of = {tid: TEAM_NAME[cls_of[tid]] for tid in cls_of}
 written = set()
 
@@ -645,7 +739,7 @@ for n in range(N_S):
         gid = new_id[tid]
         xr = [round(float(v), 1) for v in (M[n] @ np.array([fx, fy, 1.0]))[:2]]
         if is_ref.get(tid):  # arbitres : fichier à part, case grise discrète
-            wr_ref.writerow([n * STRIDE, round(n * STRIDE / fps, 3), gid, tid, int(ins), x1, y1, x2, y2, round(fx, 1), round(fy, 1), *xr, c])
+            wr_ref.writerow([n * STRIDE, round(n * STRIDE / fps, 3), gid, tid, 1, int(ins), x1, y1, x2, y2, round(fx, 1), round(fy, 1), *xr, c])
             cv2.rectangle(frame, (int(x1), int(y1)), (int(x2), int(y2)), REF_COL, 1)
             cv2.putText(frame, "ARB", (int(x1), int(y1) - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.4, REF_COL, 1, cv2.LINE_AA)
             continue

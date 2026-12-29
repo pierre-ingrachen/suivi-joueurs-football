@@ -27,6 +27,7 @@ folder = Path(a.folder)
 S = a.stride or (json.loads((folder / "meta.json").read_text())["stride"] if (folder / "meta.json").exists() else 1)
 dev = 0 if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
 model = YOLO(a.model)
+BALL = [k for k, v in model.names.items() if v in ("ball", "sports ball")]
 cap = cv2.VideoCapture(a.video)
 H, W = int(cap.get(4)), int(cap.get(3))
 RAW = "ball_raw_refine.csv" if a.refine else ("ball_raw_tile.csv" if a.tile else "ball_raw.csv")
@@ -56,7 +57,7 @@ while True:
             n += 1; continue
         gx, gy = guess[n]; R = a.crop // 2
         x0, y0 = int(min(max(gx - R, 0), W - 2 * R)), int(min(max(gy - R, 0), H - 2 * R))
-        r = model.predict(frame[y0:y0 + 2 * R, x0:x0 + 2 * R], classes=[32], conf=a.conf, imgsz=1280, device=dev, verbose=False)[0]
+        r = model.predict(frame[y0:y0 + 2 * R, x0:x0 + 2 * R], classes=BALL, conf=a.conf, imgsz=1280, device=dev, verbose=False)[0]
         k = (2 * R) / 1280.0
         for (x1, y1, x2, y2), c in zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist()):
             wr.writerow([n, round(x0 + (x1 + x2) / 2 * 1.0, 1), round(y0 + (y1 + y2) / 2 * 1.0, 1), round(x2 - x1, 1), round(y2 - y1, 1), round(c, 3), "crop"])
@@ -67,7 +68,7 @@ while True:
         half = int(W * 0.55)
         jobs += [(frame[:, :half], 0, 0, 1.0, "L"), (frame[:, W - half:], W - half, 0, 1.0, "R")]
     for img, ox, oy, _s, src in jobs:
-        r = model.predict(img, classes=[32], conf=a.conf, imgsz=a.imgsz, device=dev, verbose=False)[0]
+        r = model.predict(img, classes=BALL, conf=a.conf, imgsz=a.imgsz, device=dev, verbose=False)[0]
         for (x1, y1, x2, y2), c in zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist()):
             wr.writerow([n, round(ox + (x1 + x2) / 2, 1), round(oy + (y1 + y2) / 2, 1), round(x2 - x1, 1), round(y2 - y1, 1), round(c, 3), src])
     n += 1; done += 1
