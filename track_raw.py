@@ -59,7 +59,8 @@ while True:
     if not ok:
         break
     res = model.track(frame, persist=True, classes=CLASSES, conf=a.conf, imgsz=a.imgsz,
-                      tracker=a.tracker, device=DEVICE, verbose=False)[0]
+                      tracker=a.tracker, device=DEVICE, verbose=False,
+                      agnostic_nms=True)[0]  # une seule boîte par personne : sinon « joueur » + « gardien » ou « arbitre » sur la même
     if res.boxes.id is not None:
         for (x1, y1, x2, y2), tid, c, k in zip(res.boxes.xyxy.tolist(), res.boxes.id.int().tolist(), res.boxes.conf.tolist(), res.boxes.cls.int().tolist()):
             wr.writerow([n, tid, round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1), round(c, 3)] + ([model.names[k]] if FT else []))
