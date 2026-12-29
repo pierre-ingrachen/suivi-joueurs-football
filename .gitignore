@@ -12,3 +12,6 @@ data/
 out_*/
 finetuning/*/
 *.log
+demo_*/
+# seuls poids suivis : le modèle fine-tuné
+!finetuning/yolo11l_foot.pt
