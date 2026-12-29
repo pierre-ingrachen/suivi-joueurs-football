@@ -7,3 +7,8 @@ __pycache__/
 *.avi
 *.pt
 JOURNAL.md
+# Sorties et données (régénérables avec les scripts)
+data/
+out_*/
+finetuning/*/
+*.log
