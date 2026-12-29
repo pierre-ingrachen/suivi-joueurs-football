@@ -29,6 +29,8 @@ ap.add_argument("--static-radius", type=float, default=20.0)
 ap.add_argument("--out-cost", type=float, default=0.1, help="pénalité (par px) pour un candidat au-delà des limites du terrain, après une marge de 10 px")
 ap.add_argument("--out-max", type=float, default=5.0)
 ap.add_argument("--start-cost", type=float, default=1.5, help="coût pour démarrer une nouvelle trajectoire")
+ap.add_argument("--shoes", action="store_true", help="pénalise les candidats pris pour des chaussures (aux pieds d'un joueur) ; lit raw.csv")
+ap.add_argument("--keeper", action="store_true", help="balle « dans les mains du gardien » après une prise (modèle fine-tuné : classe goalkeeper dans raw.csv)")
 a = ap.parse_args()
 folder = Path(a.folder)
 meta = json.loads((folder / "meta.json").read_text()) if (folder / "meta.json").exists() else {"stride": 1}
@@ -92,12 +94,85 @@ for i in order:
 for j in list(cands):
     cands[j] = [q for q in cands[j] if id(q) not in drop]
 
+# gardien : prise = balle (conf >= 0,3) qui s'approche puis arrive sur lui, et plus rien de tel sur lui pendant 25 frames (2 s).
+# Relâche = 3 frames sur 5 avec une balle sûre (conf >= 0,5), loin de lui et continue. Entre les deux, la balle est au gardien.
+held = {}    # j -> (x, y) : haut du corps du gardien
+if a.keeper:
+    keepers, people = defaultdict(list), defaultdict(list)
+    for r in csv.DictReader(open(folder / "raw.csv")):
+        people[int(r["frame"]) // S].append(tuple(float(r[k]) for k in ("x1", "y1", "x2", "y2")))
+        if r.get("classe") == "goalkeeper":
+            keepers[int(r["frame"]) // S].append(tuple(float(r[k]) for k in ("x1", "y1", "x2", "y2")))
+
+    def rel(box, q):   # distance du candidat à la boîte, en tailles de gardien
+        x1, y1, x2, y2 = box
+        return math.hypot(max(x1 - q[0], 0, q[0] - x2), max(y1 - q[1], 0, q[1] - y2)) / max(x2 - x1, y2 - y1)   # plus grand côté : un gardien qui plonge a une boîte couchée
+
+    def ref(j, x, y):
+        return (M[j] @ np.array([x, y, 1.0]))[:2]
+
+    def on_box(j, box):
+        return any(q[4] >= 0.3 and rel(box, q) <= 0.5 for q in cands.get(j, []))
+
+    j = 0
+    while j < NS:
+        box = next((b for b in keepers.get(j, []) if on_box(j, b)), None)
+        approach = box and any(q[4] >= 0.3 and 0.5 < rel(box, q) <= 2 for i in range(max(0, j - 3), j) for q in cands.get(i, []))
+        if not approach:
+            j += 1; continue
+        pos, i, gone = ref(j, (box[0] + box[2]) / 2, box[1] + 0.4 * (box[3] - box[1])), j + 1, True
+        path = {j: (pos, box)}
+        while i < NS:   # on suit ce gardien (repère compensé) jusqu'à la relâche
+            near = [(np.linalg.norm(ref(i, (b[0] + b[2]) / 2, b[1] + 0.4 * (b[3] - b[1])) - pos), b) for b in keepers.get(i, [])]
+            if not near or min(near)[0] >= 100:   # classé « joueur » sur cette frame : on suit la personne au même endroit
+                near = [(d, b) for d, b in ((np.linalg.norm(ref(i, (b[0] + b[2]) / 2, b[1] + 0.4 * (b[3] - b[1])) - pos), b) for b in people.get(i, [])) if d < 40]
+            if near and min(near)[0] < 100:
+                box = min(near)[1]; pos = ref(i, (box[0] + box[2]) / 2, box[1] + 0.4 * (box[3] - box[1]))
+            if i - j <= 25 and on_box(i, box):
+                gone = False; break      # la balle est toujours visible sur lui : pas une prise
+            sure, last = 0, None
+            for k in range(i, min(i + 5, NS)):
+                far = [q for q in cands.get(k, []) if q[4] >= 0.5 and rel(box, q) > 1 and (last is None or math.hypot(q[2] - last[2], q[3] - last[3]) < 80)]
+                if far:
+                    sure, last = sure + 1, far[0]
+            if i - j > 25 and sure >= 3:
+                break
+            path[i] = (pos, box); i += 1
+        if gone and i - j > 25:
+            for k, (pos_k, _b) in path.items():
+                if k > j:
+                    x, y = (np.linalg.inv(M[k]) @ np.array([*pos_k, 1.0]))[:2]
+                    held[k] = (float(x), float(y), float(pos_k[0]), float(pos_k[1]))
+                    cands.pop(k, None)
+            print(f"prise du gardien : {j * S / 25:.1f}s -> {i * S / 25:.1f}s")
+            j = i
+        j += 1
+
 gain = lambda c: math.log(c / 0.06)   # >0 au-dessus de 6 % de confiance
+
+# chaussures : candidat aux pieds d'un joueur (quart bas de sa boîte) 1) revu à la même place par rapport à ses pieds
+# (rayon 6 px) dans au moins 7 frames à +/- 15 : il « colle » au joueur ; 2) ou de confiance < 0,35. Chaque cas coûte 2.
+shoe = {}
+if a.shoes:
+    players = defaultdict(list)
+    for r in csv.DictReader(open(folder / "raw.csv")):
+        players[int(r["frame"]) // S].append((int(r["id"]), *(float(r[k]) for k in ("x1", "y1", "x2", "y2"))))
+    feet, by_player = {}, defaultdict(list)
+    for j in cands:
+        for k, q in enumerate(cands[j]):
+            for tid, x1, y1, x2, y2 in players[j]:
+                if x1 - 6 <= q[0] <= x2 + 6 and y2 - 0.25 * (y2 - y1) <= q[1] <= y2 + 8:
+                    feet[(j, k)] = (tid, q[0] - (x1 + x2) / 2, q[1] - y2)
+                    by_player[tid].append((j, *feet[(j, k)][1:]))
+                    break
+    for (j, k), (tid, u, v) in feet.items():
+        near = {jj for jj, uu, vv in by_player[tid] if jj != j and abs(jj - j) <= 15 and math.hypot(uu - u, vv - v) < 6}
+        shoe[(j, k)] = 2.0 * (len(near) >= 7) + 2.0 * (cands[j][k][4] < 0.35)
 nodes = [(j, k) for j in range(NS) for k in range(len(cands[j]))]
 best, back = {}, {}
 for j in range(NS):
     for k, (x, y, xr, yr, c) in enumerate(cands[j]):
-        g = gain(c) - min(a.out_max, a.out_cost * max(0.0, outside(j, x, y) - 10))
+        g = gain(c) - min(a.out_max, a.out_cost * max(0.0, outside(j, x, y) - 10)) - shoe.get((j, k), 0.0)
         bs, bp = g - a.start_cost, None
         for jp in range(max(0, j - a.max_gap), j):
             gap = j - jp
@@ -142,6 +217,8 @@ for path in segs:
             f = (j - j0) / (j1 - j0)
             track[j] = tuple(q0[i] + f * (q1[i] - q0[i]) for i in range(4)) + (0.0, "interpolee")
 
+for j, q in held.items():
+    track[j] = (*q, 0.0, "gardien")
 Minv = [np.linalg.inv(m) for m in M]
 with open(folder / "ball.csv", "w", newline="") as fh:
     w = csv.writer(fh); w.writerow(["frame", "t", "x", "y", "x_ref", "y_ref", "conf", "etat"])
@@ -167,9 +244,9 @@ if not a.no_video:
         if not ok: break
         if j in track:
             x, y, _a, _b, c, e = track[j]
-            col = (0, 0, 255) if e == "detectee" else (0, 165, 255)
+            col = {"detectee": (0, 0, 255), "gardien": (255, 0, 255)}.get(e, (0, 165, 255))
             cv2.circle(fr, (int(x), int(y)), 16, col, 2)
-            cv2.putText(fr, "balle" + ("" if e == "detectee" else " ?"), (int(x) + 18, int(y) - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 1, cv2.LINE_AA)
+            cv2.putText(fr, "balle" + {"detectee": "", "gardien": " (gardien)"}.get(e, " ?"), (int(x) + 18, int(y) - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 1, cv2.LINE_AA)
         wr.writerow if False else wr.write(fr)
         j += 1
     wr.release()
