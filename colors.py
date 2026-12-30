@@ -18,5 +18,13 @@ def shirt_lab(frame, box):
         grass = np.median(np.vstack([cv2.cvtColor(s, cv2.COLOR_BGR2LAB).reshape(-1, 3) for s in side]), axis=0)
         shirt = px[np.linalg.norm(px - grass, axis=1) > 25]
         px = shirt if len(shirt) >= 0.2 * len(px) else px
+        # joueur devant un panneau publicitaire : le fond à hauteur du torse n'est pas la pelouse, on le retire aussi
+        yt, yu = max(int(y1 + .2 * h), 0), max(int(y1 + .5 * h), 1)
+        back = [s for s in (frame[yt:yu, max(xa - 8, 0):max(xa - 2, 0)], frame[yt:yu, xb + 2:xb + 8]) if s.size]
+        if back:
+            back = np.median(np.vstack([cv2.cvtColor(s, cv2.COLOR_BGR2LAB).reshape(-1, 3) for s in back]), axis=0)
+            if np.linalg.norm(back - grass) > 25:
+                shirt = px[np.linalg.norm(px - back, axis=1) > 25]
+                px = shirt if len(shirt) >= 0.2 * len(px) else px
     # luminosité à demi-poids : elle varie avec l'éclairage, la teinte peu
     return np.median(px, axis=0).astype(np.float32) * np.float32([0.5, 1, 1])

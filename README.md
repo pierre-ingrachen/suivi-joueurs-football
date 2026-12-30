@@ -10,10 +10,11 @@ Détection et suivi des joueurs et de la balle sur la « Tactical Cam » du matc
 | Suivi et numéros 1 à 22 | fonctionne sur des extraits de 30 à 90 s ; des échanges de numéros subsistent |
 | Couleurs des équipes | mesurées au coup d'envoi ; testé sur ce seul match |
 | Suivi de la balle | position en partie interpolée |
-| Passes et feuille de statistiques | **pas encore implémentées** |
+| Passes (passeur, receveur, réussie ou ratée) | fonctionne en jeu ouvert ; 22 justes sur 25 annoncées sur un extrait jamais vu, voir [passes.md](passes.md) |
+| Feuille de statistiques | **pas encore implémentée** |
 | Match entier | **pas encore traité** |
 
-Aucune vérité terrain complète n'existe : les chiffres ci-dessous sont des mesures de cohérence ou des contrôles à l'oeil, pas une précision.
+Seules les passes de trois extraits d'une minute ont une liste vérifiée à l'oeil (`reference/`). Aucune vérité terrain complète n'existe pour les positions : les autres chiffres ci-dessous sont des mesures de cohérence ou des contrôles à l'oeil, pas une précision.
 
 ## Installation
 
@@ -23,7 +24,7 @@ pip install -r requirements.txt   # et ffmpeg
 
 La vidéo du match n'est pas fournie. La placer à la racine du dépôt (son nom doit contenir `Tactical`).
 
-`run_extrait.sh` et les scripts de `finetuning/` définissent `PY` avec le chemin d'un environnement Python local : l'adapter à sa machine.
+`run_extrait.sh` utilise `python3` par défaut ; pour un autre environnement : `PY=chemin/vers/python sh run_extrait.sh ...`. Les scripts de `finetuning/` contiennent un chemin local à adapter.
 
 ## Utilisation
 
@@ -39,9 +40,11 @@ Résultats dans `out_NOM/` :
 | `absences.csv` | numéros absents et motif (hors champ, perdu) |
 | `arbitres.csv` | arbitres, mis de côté |
 | `ball.csv` | balle, avec son état (détectée, interpolée, perdue) |
-| `tracking.mp4`, `ball_tracking.mp4` | vidéos de contrôle |
+| `passes.csv`, `passes_joueurs.csv` | passes une par une, et totaux par joueur |
+| `tracking.mp4`, `ball_tracking.mp4`, `passes_tracking.mp4` | vidéos de contrôle |
+| `numeros.csv` | numéros du premier traitement, repris si l'extrait est retraité (à supprimer pour repartir de zéro) |
 
-Pour corriger un échange de numéros : créer `out_NOM/corrections.csv` (une ligne `seconde,a,b`), puis relancer `suivi22.py` et `track_ball.py`.
+Pour corriger un échange de numéros : créer `out_NOM/corrections.csv` (une ligne `seconde,a,b`), puis relancer `suivi22.py`, `track_ball.py` et `passes.py`.
 
 ## Méthodes
 
@@ -54,6 +57,7 @@ Pour corriger un échange de numéros : créer `out_NOM/corrections.csv` (une li
    - mouvement de caméra cumulé par flot optique, pour comparer les positions.
 4. **Numéros 1 à 22** (`suivi22.py`) : un joueur absent garde son numéro.
 5. **Balle** (`ball_detect.py`, `track_ball.py`) : candidats à très bas seuil, seconde passe sur un recadrage agrandi, trajectoire choisie par programmation dynamique ; les points fixes (point de penalty) sont écartés. `--shoes` pénalise les chaussures prises pour la balle. `--keeper` (balle dans les mains du gardien) est désactivé : il a produit une fausse prise sur un joueur de champ.
+6. **Passes** (`passes.py`, `touche.py`, `marques.py`) : trajectoire de la balle découpée en vols et en touches ; une passe n'est retenue que si la balle a été vue libre entre les deux joueurs. Démarche et limites dans [passes.md](passes.md), score avec `eval_passes.py`.
 
 `postprocess.py` produit aussi les positions dans un repère compensé de la caméra, mais **pas encore en mètres** (pas d'homographie).
 
@@ -97,5 +101,6 @@ Comparaison sur trois extraits, nombre d'images où la balle est détectée (non
 
 - Échanges entre joueurs proches de même couleur non détectés.
 - Changements de joueurs, mi-temps et plans hors jeu non gérés.
-- À faire : détection des passes, comptage de référence à la main, remise à zéro des identités à chaque coup d'envoi, traitement du match par morceaux.
+- Passes : erreurs dans les mêlées, tirs comptés comme passes ratées.
+- À faire : comptage de référence à la main sur d'autres phases de jeu, remise à zéro des identités à chaque coup d'envoi, traitement du match par morceaux.
 - Calcul : environ 15 h estimées pour le match entier sur un MacBook Air M5, une image sur deux.

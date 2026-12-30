@@ -26,6 +26,8 @@ ap.add_argument("--no-video", action="store_true")
 ap.add_argument("--min-pitch-frac", type=float, default=0.5, help="part minimale de frames avec les pieds sur le terrain pour qu'une piste soit un joueur (écarte stadiers/public)")
 ap.add_argument("--stride", type=int, default=None, help="pas d'échantillonnage utilisé par track_raw.py (défaut : lu dans meta.json)")
 ap.add_argument("--roster", type=int, default=10, help="joueurs de champ par équipe (les gardiens ont leur propre emplacement) ; 0 = pas de contrainte d'effectif")
+ap.add_argument("--link-weight", type=float, default=0.2, help="coût d'un enchaînement de deux pistes, en frames perdues par pixel d'écart")
+ap.add_argument("--link-max", type=float, default=80.0, help="coût maximal d'un enchaînement (frames d'origine)")
 ap.add_argument("--new-dist", type=float, default=400.0, help="au-delà, une piste qui apparaît est un nouveau joueur (si l'effectif n'est pas complet)")
 ap.add_argument("--colors", default=None, help="couleurs du match (calib_match.py) ; sans ce fichier, les équipes sont apprises sur l'extrait")
 args = ap.parse_args()
@@ -248,7 +250,8 @@ PROTO = {}   # "J" (équipe au maillot le plus clair), "S" (l'autre), "R" (arbit
 TEAM_RADIUS = {}
 SAME_COLOR = 25     # distance Lab sous laquelle deux mesures sont la même couleur
 STABLE_LEN, STABLE_FRAC = 75, 0.7   # piste « stable » dans un rôle : >= 3 s (frames d'origine) et >= 70 % de ses détections
-GK_FRAC = 0.3   # gardien : le modèle hésite avec « joueur » ; la couleur loin des deux équipes et de l'arbitre suffit à trancher
+GK_MIN = 25   # gardien : le modèle hésite avec « joueur » ; il suffit qu'il le propose 1 s (frames d'origine), la couleur loin des deux équipes tranche
+SHIRT_TOL = {}   # écart à la couleur de l'équipe toléré pour une piste entière (plus serré que TEAM_RADIUS, qui vaut par détection)
 
 
 def dist_to(lab, key):
@@ -271,18 +274,38 @@ def calibrate(feats, model_cls):
         d = np.stack([np.linalg.norm(players - PROTO[k][0], axis=1) for k in ("J", "S")])
         for i, key in enumerate(("J", "S")):
             TEAM_RADIUS[key] = float(np.percentile(d[i][d.argmin(axis=0) == i], 95))
-    tracks = defaultdict(list)
+    tracks, where = defaultdict(list), defaultdict(list)
     for (n_, t_), f_ in feats.items():
+        where[t_].append(on_pitch[(n_, t_)])
         if f_[4] is not None:
             tracks[t_].append((model_cls.get((n_, t_)), f_[4]))
+    pitch = {t_: np.mean(v) for t_, v in where.items()}   # part de la piste passée sur le terrain
+    # tolérance par piste : la couleur médiane d'une piste varie bien moins que celle d'une détection isolée, et un gardien
+    # pris pour un joueur par le modèle n'élargit pas la tolérance (médiane et écart absolu médian, insensibles aux intrus)
+    gaps = {"J": [], "S": []}
+    for t_, seq in tracks.items():
+        labs = [l for c, l in seq if c == "player"]
+        if len(labs) >= sc(STABLE_LEN) * STABLE_FRAC and pitch[t_] >= args.min_pitch_frac:
+            med = np.median(labs, axis=0)
+            key = min(("J", "S"), key=lambda k: dist_to(med, k))
+            gaps[key].append(dist_to(med, key))
+    for key, v in gaps.items():
+        v = np.array(v if v else [TEAM_RADIUS[key]])
+        SHIRT_TOL[key] = float(max(SAME_COLOR, np.median(v) + 4.4 * np.median(np.abs(v - np.median(v))), np.percentile(v, 90)))
     stable = {"referee": [], "goalkeeper": []}
-    for seq in tracks.values():
+    for t_, seq in tracks.items():
         for role, out in stable.items():
             labs = [l for c, l in seq if c == role]
-            frac = GK_FRAC if role == "goalkeeper" else STABLE_FRAC
-            if len(labs) >= sc(STABLE_LEN) * STABLE_FRAC and len(labs) >= frac * len(seq):
-                med = np.median(labs, axis=0)
-                if all(float(np.linalg.norm(med - PROTO[k][0])) > TEAM_RADIUS[k] for k in ("J", "S")):
+            if role == "goalkeeper":
+                # un stadier, un ramasseur ou un remplaçant (hors du terrain) ne donne pas la couleur d'un gardien
+                ok = len(labs) >= sc(GK_MIN) and len(seq) >= sc(STABLE_LEN) * STABLE_FRAC and pitch[t_] >= args.min_pitch_frac
+                every, limit = [l for _c, l in seq], SHIRT_TOL
+            else:
+                ok = len(labs) >= sc(STABLE_LEN) * STABLE_FRAC and len(labs) >= STABLE_FRAC * len(seq)
+                every, limit = labs, TEAM_RADIUS
+            if ok:
+                med = np.median(every, axis=0)
+                if all(float(np.linalg.norm(med - PROTO[k][0])) > limit[k] for k in ("J", "S")):
                     out.append((len(labs), med))
     if stable["referee"]:
         # une seule couleur d'arbitre : celle qui rassemble le plus de détections parmi les pistes stables
@@ -292,7 +315,7 @@ def calibrate(feats, model_cls):
         PROTO["R"] = [np.float32(match["R"][0])]
     gk = []   # au plus deux couleurs de gardien, les pistes les plus longues d'abord
     for _n, m in sorted(stable["goalkeeper"], key=lambda q: -q[0]):
-        if len(gk) < 2 and all(float(np.linalg.norm(m - g)) > 15 for g in gk) and dist_to(m, "R") > 15:
+        if len(gk) < 2 and all(float(np.linalg.norm(m - g)) > SAME_COLOR for g in gk) and dist_to(m, "R") > 15:
             gk.append(m)
     for i, m in enumerate(gk):
         PROTO[f"G{i + 1}"] = [m]
@@ -314,7 +337,11 @@ def role_class(f, cls):
         other = min((dist_to(lab, k) for k in ("R", "G1", "G2")), default=float("inf"))
         if dt <= 1.5 * TEAM_RADIUS[team] and dt < other:   # même tolérance que pour un « joueur »
             return team
+        if cls == "referee" and PROTO.get("R") and dist_to(lab, "R") > SAME_COLOR and dt < 2 * TEAM_RADIUS[team]:
+            return "O"   # ni la couleur de l'arbitre, ni franchement celle d'une équipe : le reste de la piste tranchera
         return "R" if cls == "referee" else "G"
+    if min(dist_to(lab, "G1"), dist_to(lab, "G2")) < min(dt, SAME_COLOR) and dt > SHIRT_TOL[team]:
+        return "G"   # le modèle prend souvent un gardien pour un joueur : la couleur tranche
     if dt > TEAM_RADIUS[team]:   # maillot éloigné des deux équipes : un « joueur » peut être un gardien ou l'arbitre mal classé
         gk = min(dist_to(lab, "G1"), dist_to(lab, "G2"))
         ref = dist_to(lab, "R")
@@ -422,6 +449,17 @@ for tid_, seq in per_track.items():
                 merged[-1][2] += r_[2]
             else:
                 merged.append(r_)
+        # joueur -> « arbitre » -> même équipe en moins de 2 s sur une piste continue : c'est la même personne, dont le maillot
+        # est brouillé par le fond (panneau publicitaire) ; un double échange avec l'arbitre n'est pas crédible si vite. Dans l'autre
+        # sens aussi : arbitre -> « joueur » -> arbitre reste un arbitre
+        i_ = 1
+        while i_ < len(merged) - 1:
+            u_, r_, v_ = merged[i_ - 1:i_ + 2]
+            if u_[0] == v_[0] != r_[0] and "R" in (r_[0], u_[0]) and "G" not in (r_[0], u_[0]) and v_[1] - r_[1] <= 50 and u_[2] + v_[2] > (1 if u_[0] == "R" else 2) * r_[2]:
+                u_[2] += r_[2] + v_[2]
+                del merged[i_:i_ + 2]
+            else:
+                i_ += 1
         segs = [(r_[0], r_[1]) for r_ in merged]
     n_split += max(len(segs) - 1, 0)
     starts = [st for _c, st in segs]
@@ -571,6 +609,62 @@ for tid in staff:
     new_id[tid] = -tid   # personnel immobile au bord : jamais fusionné avec un joueur, signalé comme non fiable
 
 # ---------------------------------------------------------------- contrainte d'effectif : 11 joueurs par équipe
+def best_chains(items, k, same):
+    """Au plus k suites de pistes (une par joueur) qui couvrent le plus de détections, moins le coût des enchaînements.
+    Une piste de moins d'une seconde ne compte pas : elle ne doit pas détourner un enchaînement (elle est replacée ensuite).
+    Une suite est un chemin dans le temps : c'est un flot de coût minimal, résolu exactement (k plus courts chemins augmentants)."""
+    def speed(d, fl):   # vitesse sur une seconde au bout d'une piste (px de référence par frame lue)
+        return np.array([np.polyfit(fl, [d["pos"][x][i] for x in fl], 1)[0] for i in (0, 1)]) if len(fl) > 3 else np.zeros(2)
+    w = sc(25, 4)
+    v0, v1 = [speed(d, d["fl"][:w]) for d in items], [speed(d, d["fl"][-w:]) for d in items]
+    N = 2 * len(items) + 2
+    src, dst = N - 2, N - 1
+    U, V, C, K = [], [], [], []
+
+    def edge(u, v, c):
+        U.extend((u, v)); V.extend((v, u)); C.extend((c, -c)); K.extend((1, 0))
+    for i, d in enumerate(items):
+        edge(src, 2 * i, 0.0); edge(2 * i, 2 * i + 1, -float(d["n"] - sc(25))); edge(2 * i + 1, dst, 0.0)
+        for j, e in enumerate(items):
+            if i == j or e["b"] <= d["b"] or e["a"] <= d["a"] or e["a"] < d["b"] - OVERLAP_MAX or len(d["frames"] & e["frames"]) > OVERLAP_MAX:
+                continue
+            if len(d["frames"] & e["frames"]) >= 3 and not same(d, e):
+                continue   # visibles en même temps à deux endroits : deux joueurs (sur 1 ou 2 frames, ce peut être une boîte qui glisse)
+            gap = STRIDE * max(e["a"] - d["b"], 0)
+            guess = d["p1"] + 0.5 * (v1[i] + v0[j]) * min(max(e["a"] - d["b"], 0), sc(50))   # le joueur continue sa course
+            dist = float(np.linalg.norm(guess - e["p0"]))
+            edge(2 * i + 1, 2 * j, min(args.link_weight * (dist / (1 + 0.02 * gap) + 0.5 * gap), args.link_max) / STRIDE)
+    U, V, C, K = np.array(U), np.array(V), np.array(C), np.array(K)
+    for _ in range(k):
+        dist, via = np.full(N, np.inf), np.full(N, -1)
+        dist[src] = 0.0
+        for _it in range(N):   # Bellman-Ford : des coûts sont négatifs
+            changed = False
+            for q in np.flatnonzero(K > 0):
+                if dist[U[q]] + C[q] < dist[V[q]] - 1e-9:
+                    dist[V[q]], via[V[q]], changed = dist[U[q]] + C[q], q, True
+            if not changed:
+                break
+        if dist[dst] >= 0:
+            break
+        v = dst
+        while v != src:
+            q = via[v]
+            K[q] -= 1; K[q ^ 1] += 1
+            v = U[q]
+    nxt = {int(U[q]): int(V[q]) for q in range(0, len(U), 2) if K[q] == 0}
+    starts = [int(V[q]) for q in range(0, len(U), 2) if K[q] == 0 and U[q] == src]
+    chains = []
+    for v in starts:
+        chain = []
+        while v != dst:
+            chain.append(items[v // 2])
+            v = nxt[v + 1]
+        chains.append(chain)
+    return chains
+
+
+late = set()   # pistes placées dans un emplacement en partie occupé
 # Une équipe n'a jamais plus de 11 joueurs. Chaque identité est un « emplacement » : quand une nouvelle piste apparaît,
 # c'est forcément l'un des emplacements libres (joueur actuellement hors champ ou masqué), le plus plausible par la position ;
 # on ne crée un nouvel emplacement que si l'effectif n'est pas complet et qu'aucun emplacement libre n'est plausible.
@@ -628,6 +722,9 @@ if args.roster:
         common = [n_ for n_ in range(max(o["a"], d["a"]), min(o["b"], d["b"]) + 1) if (g_o, n_) in gbox and (g_d, n_) in gbox]
         return len(common) >= sc(5, 2) and float(np.mean([iou(gbox[(g_o, n_)], gbox[(g_d, n_)]) for n_ in common])) > 0.4
 
+    def overlap(d, e):
+        return float(np.mean([iou(gbox[(d["g"], n_)], gbox[(e["g"], n_)]) for n_ in d["frames"] & e["frames"]])) > 0.2
+
     slot_of = {}
     n_slots = {}
     for g, d in grp.items():
@@ -656,6 +753,16 @@ if args.roster:
                 costs.append(dist / (1.0 + 0.02 * STRIDE * gap) + 0.5 * STRIDE * gap)
         return min(costs) if costs else 1e9
 
+    def reachable(sl, d):
+        """le joueur de cet emplacement a-t-il pu être là, vu où il est juste avant et juste après ? (course de 16 px/frame au plus)"""
+        fl = sorted(set().union(*(o["frames"] for o in sl["m"])) - d["frames"])
+        where = {}
+        for o in sl["m"]:
+            where.update(o["pos"])
+        i, j = bisect.bisect_left(fl, d["fl"][0]), bisect.bisect_right(fl, d["fl"][-1])
+        ends = ([(fl[i - 1], d["fl"][0])] if i > 0 else []) + ([(fl[j], d["fl"][-1])] if j < len(fl) else [])
+        return all(np.linalg.norm(where[u] - d["pos"][v]) <= 60 + 16 * STRIDE * abs(u - v) for u, v in ends)
+
     def best_slot(slots, d, skip=None):
         best, best_cost = None, None
         for sl in slots:
@@ -669,19 +776,19 @@ if args.roster:
     for team, cap_team in (("equipe_1", args.roster), ("equipe_2", args.roster), ("gardien_1", 1), ("gardien_2", 1)):   # gardiens = maillot ni jaune ni sombre
         for g_ in [g for g, d in grp.items() if not d["ref"] and d["team"] == team and all(m in staff for m in d["mem"])]:
             slot_of[g_] = -g_   # personnel : ne prend pas d'emplacement
-        # 1) on place d'abord les pistes les plus longues (les plus fiables), puis les fragments dans les « trous » des emplacements
+        # 1) les meilleures suites de pistes, une par joueur, puis les doublons et les restes dans les « trous »
         gs = sorted((g for g, d in grp.items() if not d["ref"] and d["team"] == team and g not in slot_of), key=lambda g: -grp[g]["n"])
-        slots, excess = [], []
+        slots = [dict(id=max(c, key=lambda d: d["n"])["g"], m=list(c)) for c in best_chains([grp[g] for g in gs], cap_team, overlap)]
+        placed_ = {d["g"] for sl in slots for d in sl["m"]}
+        excess = []
         for g in gs:
-            d = grp[g]
-            best, best_cost = best_slot(slots, d)
-            full = len(slots) >= cap_team
-            if best is not None and (full or best_cost < args.new_dist):
-                best["m"].append(d)
-            elif not full:
-                slots.append(dict(id=g, m=[d]))
+            if g in placed_:
+                continue
+            best, _cost = best_slot([sl for sl in slots if reachable(sl, grp[g])], grp[g])
+            if best is not None:
+                best["m"].append(grp[g])
             else:
-                excess.append(d)   # effectif complet et aucun emplacement libre
+                excess.append(grp[g])   # effectif complet et aucun emplacement libre
         # 2) amélioration locale : une piste excédentaire plus longue que ce qu'elle déplace prend la place de ses conflits,
         #    qui sont replacés ailleurs si possible (ex. deux joueurs voisins dont les ids ont été échangés)
         for _ in range(10):
@@ -724,6 +831,15 @@ if args.roster:
                     break
             if not improved:
                 break
+        # 3) piste longue (>= 2 s) encore sans place : si un emplacement est libre pendant au moins 80 % de sa durée, elle le
+        #    prend, sauf aux images où le titulaire est présent (elle y reste sans numéro)
+        for d in sorted(excess, key=lambda x: -x["n"]):
+            busy = [(len(d["frames"] & set().union(*(o["frames"] for o in sl["m"]))), link_cost(sl, d), i_) for i_, sl in enumerate(slots) if reachable(sl, d)]
+            busy = [b_ for b_ in busy if b_[0] <= 0.2 * len(d["frames"])]
+            if d["n"] >= sc(50) and busy:
+                slots[min(busy)[2]]["m"].append(d)
+                late.update(d["mem"])
+        excess = [d for d in excess if not late & set(d["mem"])]
         for sl in slots:
             for o in sl["m"]:
                 slot_of[o["g"]] = sl["id"]
@@ -755,6 +871,7 @@ if PROTO and PROTO["J"][0][0] < PROTO["S"][0][0]:   # case jaune pour le maillot
     TEAM_COL["equipe_1"], TEAM_COL["equipe_2"] = TEAM_COL["equipe_2"], TEAM_COL["equipe_1"]
 team_of = {tid: TEAM_NAME[cls_of[tid]] for tid in cls_of}
 written = set()
+holder = {(n_, new_id[t_]) for n_, lst in rows.items() for t_, *_b in lst if t_ in confirmed and t_ not in late}
 
 for n in range(N_S):
     ok, frame = cap.read()
@@ -766,12 +883,14 @@ for n in range(N_S):
     for tid, x1, y1, x2, y2, c in rows.get(n, []):
         if tid not in confirmed:
             continue  # jamais sur le terrain : steward, ramasseur, public...
-        if (n, new_id[tid]) in written:
+        shared = tid in late and (n, new_id[tid]) in holder   # emplacement partagé, titulaire présent : pas de numéro ici
+        if not shared and (n, new_id[tid]) in written:
             continue  # doublon pendant un passage de relais entre deux ids : on garde le premier
-        written.add((n, new_id[tid]))
+        if not shared:
+            written.add((n, new_id[tid]))
         fx, fy = (x1 + x2) / 2, y2
         ins = on_pitch[(n, tid)]
-        gid = new_id[tid]
+        gid = -tid if shared else new_id[tid]
         xr = [round(float(v), 1) for v in (M[n] @ np.array([fx, fy, 1.0]))[:2]]
         if is_ref.get(tid):  # arbitres : fichier à part, case grise discrète
             wr_ref.writerow([n * STRIDE, round(n * STRIDE / fps, 3), gid, tid, 1, int(ins), x1, y1, x2, y2, round(fx, 1), round(fy, 1), *xr, c])

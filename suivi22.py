@@ -41,6 +41,38 @@ number = {}
 for team, start, size in (("equipe_1", 1, 10), ("equipe_2", 11, 10), ("gardien_gauche", 21, 1), ("gardien_droit", 22, 1)):
     ids = sorted((k for k in first if k[0] == team), key=lambda k: (first[k], int(k[1])))[:size]
     number.update({k: str(start + i) for i, k in enumerate(ids)})
+# Un extrait déjà numéroté garde ses numéros quand on le retraite (les remarques et corrections.csv y font référence) :
+# numeros.csv garde les boîtes numérotées la première fois, chaque joueur reprend le numéro qu'il recouvre le plus.
+# Supprimer numeros.csv pour repartir de zéro.
+memo = D / "numeros.csv"
+if memo.exists():
+    old = {}
+    for r in csv.DictReader(open(memo)):
+        old.setdefault(int(r["frame"]), []).append((float(r["x1"]), float(r["y1"]), r["numero"]))
+    votes = {}
+    for r in pos:
+        k = (r["equipe"], r["id"])
+        # à quelques pixels près : les boîtes varient un peu d'une machine à l'autre
+        near = min(((abs(float(r["x1"]) - x) + abs(float(r["y1"]) - y), o_) for x, y, o_ in old.get(int(r["frame"]), [])), default=(99, None))
+        o = near[1] if near[0] <= 6 else None
+        if o and (int(o) - 1) // 10 == (int(number[k]) - 1) // 10 and int(number[k]) <= 20:
+            votes[(k, o)] = votes.get((k, o), 0) + 1
+    new, used = {}, set()
+    for (k, o), _n in sorted(votes.items(), key=lambda q: -q[1]):
+        if k not in new and o not in used:
+            new[k] = o
+            used.add(o)
+    for k in sorted(number, key=lambda k: int(number[k])):
+        if k not in new:
+            n0 = (int(number[k]) - 1) // 10 * 10 + 1
+            new[k] = number[k] if int(number[k]) > 20 else next(str(i) for i in range(n0, n0 + 10) if str(i) not in used)
+            used.add(new[k])
+    number = new
+else:
+    with open(memo, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["frame", "numero", "x1", "y1"])
+        w.writerows([r["frame"], number[(r["equipe"], r["id"])], r["x1"], r["y1"]] for r in pos)
 team_of = {str(i): t for t, r in (("equipe_1", range(1, 11)), ("equipe_2", range(11, 21)), ("gardien_gauche", [21]), ("gardien_droit", [22])) for i in r}
 for r in pos:
     r["no"] = number[(r["equipe"], r["id"])]

@@ -20,16 +20,18 @@ ap.add_argument("folder")
 ap.add_argument("--no-video", action="store_true")
 ap.add_argument("--raw", default="ball_raw.csv")
 ap.add_argument("--min-conf", type=float, default=0.02, help="confiance minimale d'un candidat")
-ap.add_argument("--vmax", type=float, default=110.0, help="vitesse max (px de repère de référence par frame échantillonnée)")
+ap.add_argument("--vmax", type=float, default=2.0, help="vitesse max (hauteurs de joueur par frame échantillonnée ; 2,0 = 45 m/s à stride 2)")
 ap.add_argument("--max-gap", type=int, default=50, help="trou max (frames échantillonnées) entre deux détections reliées (~4 s à stride 2)")
-ap.add_argument("--sigma", type=float, default=45.0)
+ap.add_argument("--sigma", type=float, default=0.7, help="déplacement courant (hauteurs de joueur par frame échantillonnée)")
 ap.add_argument("--gap-cost", type=float, default=0.05, help="coût par frame sans détection")
 ap.add_argument("--static-frames", type=int, default=60, help="un point fixe du terrain (point de penalty, marques) revu dans >= N frames, en au moins 2 passages, n'est pas la balle")
 ap.add_argument("--static-radius", type=float, default=20.0)
 ap.add_argument("--out-cost", type=float, default=0.1, help="pénalité (par px) pour un candidat au-delà des limites du terrain, après une marge de 10 px")
 ap.add_argument("--out-max", type=float, default=5.0)
 ap.add_argument("--start-cost", type=float, default=1.5, help="coût pour démarrer une nouvelle trajectoire")
-ap.add_argument("--shoes", action="store_true", help="pénalise les candidats pris pour des chaussures (aux pieds d'un joueur) ; lit raw.csv")
+ap.add_argument("--shoes", action="store_true", help="pénalise les candidats pris pour des chaussures (aux pieds d'un joueur) ; lit positions22.csv")
+ap.add_argument("--shoe-ref", type=float, default=0.05, help="part d'images avec un candidat aux pieds, pour un joueur sans fausses balles")
+ap.add_argument("--shoe-weight", type=float, default=1.0)
 ap.add_argument("--keeper", action="store_true", help="balle « dans les mains du gardien » après une prise (modèle fine-tuné : classe goalkeeper dans raw.csv)")
 a = ap.parse_args()
 folder = Path(a.folder)
@@ -72,6 +74,23 @@ for j, lst in cands.items():
             keep.append(q)
     cands[j] = keep
 
+# échelle locale : hauteur d'un joueur (~1,8 m) à la position du candidat. Une même vitesse fait moins de pixels au loin.
+def height_model():
+    ys, hs, js = [], [], []
+    for r in csv.DictReader(open(folder / "raw.csv")):
+        ys.append(float(r["y2"])); hs.append(float(r["y2"]) - float(r["y1"])); js.append(int(r["frame"]) // S)
+    ys, hs, js = map(np.array, (ys, hs, js))
+    out = []
+    for j in range(NS):
+        m = abs(js - j) <= 5
+        ok = m.sum() >= 8 and np.ptp(ys[m]) > 80
+        out.append(np.polyfit(ys[m], hs[m], 1) if ok else (out[-1] if out else np.polyfit(ys, hs, 1)))
+    return out
+
+
+HM = height_model()
+size = lambda j, y: float(np.clip(HM[j][0] * y + HM[j][1], 25, 160))
+
 # points fixes du terrain pris pour la balle (point de penalty...) : amas de candidats immobiles dans le repère compensé
 allc = [(j, q) for j in cands for q in cands[j]]
 order = sorted(range(len(allc)), key=lambda i: -allc[i][1][4])
@@ -88,11 +107,27 @@ for i in order:
     frs = sorted({allc[m][0] for m in mem})
     visits = 1 + sum(1 for u, v in zip(frs, frs[1:]) if v - u > 25)
     if len(frs) >= a.static_frames and (visits >= 2 or len(frs) >= 150):
+        # ballon posé (corner, coup franc) : toujours exactement au même endroit et vu presque en continu pendant 5 s. Des
+        # chaussures bougent de quelques px ; un point peint est reconnu plus bas à sa forme aplatie.
+        pos = np.array([allc[m][1][2:4] for m in mem])
+        tight = np.mean(np.hypot(*(pos - np.median(pos, axis=0)).T) < 6)
+        hit = np.zeros(NS); hit[frs] = 1
+        if tight >= 0.85 and np.convolve(hit, np.ones(round(5 * 25 / S)), "valid").max() >= 0.9 * round(5 * 25 / S):
+            print(f"ballon posé gardé : ref=({xi:.0f},{yi:.0f}) vu dans {len(frs)} frames")
+            continue
         n_static += 1
         drop.update(id(allc[m][1]) for m in mem)
         print(f"point fixe écarté : ref=({xi:.0f},{yi:.0f}) vu dans {len(frs)} frames, {visits} passages")
 for j in list(cands):
     cands[j] = [q for q in cands[j] if id(q) not in drop]
+
+# marques peintes (point de penalty, point central) : immobiles et aplaties, même vues trop peu de temps pour la règle ci-dessus
+if (folder / "tracking.mp4").exists():
+    from marques import marks
+    for (mx, my), count, bw, bh in marks(folder / "tracking.mp4", cands, height=size):
+        for j in cands:
+            cands[j] = [q for q in cands[j] if math.hypot(q[2] - mx, q[3] - my) >= 12]
+        print(f"marque au sol écartée : ref=({mx:.0f},{my:.0f}), tache {bw:.0f}x{bh:.0f}, {count} candidats")
 
 # gardien : prise = balle (conf >= 0,3) qui s'approche puis arrive sur lui, et plus rien de tel sur lui pendant 25 frames (2 s).
 # Relâche = 3 frames sur 5 avec une balle sûre (conf >= 0,5), loin de lui et continue. Entre les deux, la balle est au gardien.
@@ -148,39 +183,60 @@ if a.keeper:
             j = i
         j += 1
 
+# les distances sont mesurées dans le repère compensé, que les zooms de la caméra agrandissent ou rétrécissent
+SCALE = np.sqrt(np.abs(np.linalg.det(M[:, :2, :2])))
+
 gain = lambda c: math.log(c / 0.06)   # >0 au-dessus de 6 % de confiance
 
-# chaussures : candidat aux pieds d'un joueur (quart bas de sa boîte) 1) revu à la même place par rapport à ses pieds
-# (rayon 6 px) dans au moins 7 frames à +/- 15 : il « colle » au joueur ; 2) ou de confiance < 0,35. Chaque cas coûte 2.
+# chaussures : des chaussures blanches produisent des candidats en permanence, celles des autres joueurs presque jamais. On mesure
+# donc pour chaque joueur la part de ses images où un candidat est à ses pieds : plus elle est forte, moins un candidat à ses
+# pieds compte. Un ballon conduit par un joueur sans fausses balles reste crédible, même s'il « colle » à ses pieds.
 shoe = {}
 if a.shoes:
     players = defaultdict(list)
-    for r in csv.DictReader(open(folder / "raw.csv")):
-        players[int(r["frame"]) // S].append((int(r["id"]), *(float(r[k]) for k in ("x1", "y1", "x2", "y2"))))
-    feet, by_player = {}, defaultdict(list)
+    names = [n for n in ("positions22.csv", "non_assignes.csv", "arbitres.csv") if (folder / n).exists()]
+    for name in names:
+        for r in csv.DictReader(open(folder / name)):
+            who = r.get("numero") or name[0] + r["id"]
+            players[int(r["frame"]) // S].append((who, *(float(r[k]) for k in ("x1", "y1", "x2", "y2"))))
+
+    if (folder / "raw.csv").exists():   # personnes détectées mais écartées ou pas encore numérotées : leurs chaussures comptent aussi
+        for r in csv.DictReader(open(folder / "raw.csv")):
+            j, box = int(r["frame"]) // S, tuple(float(r[k]) for k in ("x1", "y1", "x2", "y2"))
+            if all(abs(box[0] - b[0]) + abs(box[3] - b[3]) > 4 for _w, *b in players[j]):
+                players[j].append(("brut" + r["id"], *box))
+
+    def at_feet(q, box):
+        x1, y1, x2, y2 = box
+        h = y2 - y1
+        return x1 - 0.15 * h <= q[0] <= x2 + 0.15 * h and y2 - 0.3 * h <= q[1] <= y2 + 0.12 * h
+
+    n_img, n_hit = defaultdict(int), defaultdict(int)
+    for j, lst in players.items():
+        for who, *box in lst:
+            n_img[who] += 1
+            n_hit[who] += any(q[4] >= 0.1 and at_feet(q, box) for q in cands.get(j, []))
+    mean_rate = sum(n_hit.values()) / max(sum(n_img.values()), 1)
+    rate = {w: (n_hit[w] + 25 * mean_rate) / (n_img[w] + 25) for w in n_img}   # peu d'images : on tend vers la moyenne
     for j in cands:
         for k, q in enumerate(cands[j]):
-            for tid, x1, y1, x2, y2 in players[j]:
-                if x1 - 6 <= q[0] <= x2 + 6 and y2 - 0.25 * (y2 - y1) <= q[1] <= y2 + 8:
-                    feet[(j, k)] = (tid, q[0] - (x1 + x2) / 2, q[1] - y2)
-                    by_player[tid].append((j, *feet[(j, k)][1:]))
-                    break
-    for (j, k), (tid, u, v) in feet.items():
-        near = {jj for jj, uu, vv in by_player[tid] if jj != j and abs(jj - j) <= 15 and math.hypot(uu - u, vv - v) < 6}
-        shoe[(j, k)] = 2.0 * (len(near) >= 7) + 2.0 * (cands[j][k][4] < 0.35)
+            r_ = [rate[who] for who, *box in players[j] if at_feet(q, box)]
+            if r_:
+                shoe[(j, k)] = a.shoe_weight * math.log(max(r_) / a.shoe_ref)
 nodes = [(j, k) for j in range(NS) for k in range(len(cands[j]))]
 best, back = {}, {}
 for j in range(NS):
     for k, (x, y, xr, yr, c) in enumerate(cands[j]):
+        h = size(j, y) * SCALE[j]
         g = gain(c) - min(a.out_max, a.out_cost * max(0.0, outside(j, x, y) - 10)) - shoe.get((j, k), 0.0)
         bs, bp = g - a.start_cost, None
         for jp in range(max(0, j - a.max_gap), j):
             gap = j - jp
             for kp, (_x, _y, xp, yp, cp) in enumerate(cands[jp]):
                 d = math.hypot(xr - xp, yr - yp)
-                if d > a.vmax * gap ** 0.7:
+                if d > a.vmax * h * gap ** 0.85:
                     continue
-                s = best[(jp, kp)] + g - 0.5 * (d / a.sigma) ** 2 / gap - a.gap_cost * (gap - 1)
+                s = best[(jp, kp)] + g - 0.5 * (d / (a.sigma * h)) ** 2 / gap - a.gap_cost * (gap - 1)
                 if s > bs:
                     bs, bp = s, (jp, kp)
         best[(j, k)], back[(j, k)] = bs, bp
