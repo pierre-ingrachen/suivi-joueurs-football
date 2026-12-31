@@ -115,11 +115,11 @@ La distance est mesurée aux pieds de préférence ; le haut du corps coûte un 
 ### Étape 2 : nettoyer les possessions
 
 - Une possession de moins d'une seconde, sans balle vue libre ni avant ni après, est retirée.
-- Un aller-retour A -> B -> A n'est gardé que si la balle est vue libre dans les deux sens.
+- Un aller-retour A -> B -> A entre joueurs éloignés est effacé si la balle n'est suivie (vue libre, sans saut) dans aucun des deux sens : c'est la balle suivie qui a sauté sur B. Un arrêt de jeu entre les deux empêche ce nettoyage.
 
 ### Étape 3 : repérer les arrêts de jeu
 
-Un ballon en l'air paraît souvent dehors, à cause de la perspective. L'arrêt n'est retenu que si la balle est vue au moins trois fois hors du terrain **et** qu'elle y ralentit, y reste 2,5 s ou disparaît ensuite plus d'une seconde. Le jeu reprend quand la balle est revue dans le terrain, libre et en mouvement.
+Un ballon en l'air paraît souvent dehors, à cause de la perspective. L'arrêt n'est retenu que si la balle est vue au moins trois fois hors du terrain **et** qu'elle y ralentit, y reste 2,5 s ou disparaît ensuite plus d'une seconde. La ligne de but blanche elle-même est cherchée à l'image (`but.py`), et non le bord de la pelouse, situé plus loin. Un ballon qui franchit une ligne en vol puis disparaît est sorti, but compris. Le jeu reprend quand la balle est revue dans le terrain, libre et en mouvement.
 
 ### Étape 4 : classer chaque échange
 
@@ -140,7 +140,7 @@ Seules `reussie` et `ratee` comptent. Les autres sont affichées avec `--detail`
 | Extrait | Rôle | Résultat |
 |---|---|---|
 | 35:54 | réglage | 10/10, aucune fausse (au départ : 2 justes, 8 fausses) |
-| Première minute | réglage | 6/6, plus 2->8 à 36,7 s, visible à l'image mais absente de la liste |
+| Première minute | réglage | 6/6 ; la passe 2->8 à 36,7 s, longtemps en suspens, est une fausse passe et n'est plus annoncée |
 | 86:00 | test, puis corrections (gardiens, passe courte) | 14/14 |
 | **40:30** | **test sur un extrait jamais vu, tiré au hasard** | **22 passes justes sur 25 annoncées** |
 

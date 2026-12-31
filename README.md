@@ -11,6 +11,7 @@ Détection et suivi des joueurs et de la balle sur la « Tactical Cam » du matc
 | Couleurs des équipes | mesurées au coup d'envoi ; testé sur ce seul match |
 | Suivi de la balle | position en partie interpolée |
 | Passes (passeur, receveur, réussie ou ratée) | fonctionne en jeu ouvert ; 22 justes sur 25 annoncées sur un extrait jamais vu, voir [passes.md](passes.md) |
+| Changements de possession, tacles, interceptions, gardien | expérimental, **pas fiable sur un extrait neuf** : sur 9 minutes tirées au hasard, 10 actions réelles, 2 justes, 5 partielles, 3 manquées, 10 en trop, voir [defense.md](defense.md) |
 | Feuille de statistiques | **pas encore implémentée** |
 | Match entier | **pas encore traité** |
 
@@ -41,10 +42,13 @@ Résultats dans `out_NOM/` :
 | `arbitres.csv` | arbitres, mis de côté |
 | `ball.csv` | balle, avec son état (détectée, interpolée, perdue) |
 | `passes.csv`, `passes_joueurs.csv` | passes une par une, et totaux par joueur |
-| `tracking.mp4`, `ball_tracking.mp4`, `passes_tracking.mp4` | vidéos de contrôle |
+| `possessions.csv`, `arrets.csv` | possessions successives et sorties de balle |
+| `defense.csv`, `defense_joueurs.csv` | actions défensives une par une, et totaux par joueur |
+| `possession_equipes.csv` | périodes de possession de chaque équipe |
+| `tracking.mp4`, `ball_tracking.mp4`, `passes_tracking.mp4`, `defense_tracking.mp4` | vidéos de contrôle |
 | `numeros.csv` | numéros du premier traitement, repris si l'extrait est retraité (à supprimer pour repartir de zéro) |
 
-Pour corriger un échange de numéros : créer `out_NOM/corrections.csv` (une ligne `seconde,a,b`), puis relancer `suivi22.py`, `track_ball.py` et `passes.py`.
+Pour corriger un échange de numéros : créer `out_NOM/corrections.csv` (une ligne `seconde,a,b`), puis relancer `suivi22.py`, `track_ball.py`, `passes.py` et `defense.py`.
 
 ## Méthodes
 
@@ -58,6 +62,7 @@ Pour corriger un échange de numéros : créer `out_NOM/corrections.csv` (une li
 4. **Numéros 1 à 22** (`suivi22.py`) : un joueur absent garde son numéro.
 5. **Balle** (`ball_detect.py`, `track_ball.py`) : candidats à très bas seuil, seconde passe sur un recadrage agrandi, trajectoire choisie par programmation dynamique ; les points fixes (point de penalty) sont écartés. `--shoes` pénalise les chaussures prises pour la balle. `--keeper` (balle dans les mains du gardien) est désactivé : il a produit une fausse prise sur un joueur de champ.
 6. **Passes** (`passes.py`, `touche.py`, `marques.py`) : trajectoire de la balle découpée en vols et en touches ; une passe n'est retenue que si la balle a été vue libre entre les deux joueurs. Démarche et limites dans [passes.md](passes.md), score avec `eval_passes.py`.
+7. **Actions défensives** (`defense.py`, `but.py`) : possessions regroupées par équipe, puis chaque changement classé en tacle, interception, gardien, arrêt de jeu ou « incertain » (non compté) quand le ballon n'est pas assez vu. Démarche et limites dans [defense.md](defense.md), score avec `eval_defense.py`.
 
 `postprocess.py` produit aussi les positions dans un repère compensé de la caméra, mais **pas encore en mètres** (pas d'homographie).
 
@@ -101,6 +106,7 @@ Comparaison sur trois extraits, nombre d'images où la balle est détectée (non
 
 - Échanges entre joueurs proches de même couleur non détectés.
 - Changements de joueurs, mi-temps et plans hors jeu non gérés.
+- Actions défensives : fautes et hors-jeu non détectés ; erreurs quand la balle suivie saute sur une chaussure ou une main.
 - Passes : erreurs dans les mêlées, tirs comptés comme passes ratées.
 - À faire : comptage de référence à la main sur d'autres phases de jeu, remise à zéro des identités à chaque coup d'envoi, traitement du match par morceaux.
 - Calcul : environ 15 h estimées pour le match entier sur un MacBook Air M5, une image sur deux.

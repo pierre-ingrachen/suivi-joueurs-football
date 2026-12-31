@@ -18,4 +18,5 @@ rm -f $D/ball_raw_refine.csv   # le recadrage ajoute à ce fichier : on repart d
 echo "ETAPE recadrage"; $PY ball_detect.py $V $D --model $M --refine
 $PY track_ball.py $D --raw ball_raw.csv,ball_raw_refine.csv --shoes   # --keeper désactivé : fausse prise de 26 s sur un joueur de champ (0-60 s)
 echo "ETAPE passes";  $PY passes.py $D --video
+echo "ETAPE defense"; $PY defense.py $D --video
 echo "ETAPE terminee"

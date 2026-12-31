@@ -27,6 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
+from but import goalline
 from touche import touchline
 
 ap = argparse.ArgumentParser()
@@ -71,12 +72,14 @@ for r in pos + extra:
         players[int(r["frame"])].append((who, team, *(float(r[k]) for k in ("x1", "y1", "x2", "y2")), r["sur_terrain"] == "1"))
 LINES = json.loads((D / "lines.json").read_text())   # par image traitée : bord de pelouse du haut, ligne du bas, ligne de but
 TOUCH = touchline(D, LINES, S)   # ligne blanche du haut
+GOAL = goalline(D, LINES, S)     # ligne de but blanche
 
 
 def inside(j, x, y, margin=5):
     """la balle est-elle dans les limites détectées à l'image traitée j ? (une limite non vue ne filtre rien)"""
     edge, bot, goal = LINES[j]
     top = TOUCH[j] or edge
+    goal = GOAL[j] or goal
     return not ((top is not None and top[0] * x + top[1] - y > margin)
                 or (bot is not None and y - (bot[0] * x + bot[1]) > margin)
                 or (goal is not None and -goal[2] * (y - (goal[0] * x + goal[1])) > margin))
@@ -285,6 +288,51 @@ while cur is not None:
         state[j] = who
     cur = node[j][who][1]
 
+def thrower(i, k):
+    """équipe qui remet en touche : maillot de la personne restée le plus longtemps derrière la ligne pendant l'arrêt (images
+    i à k, 10 s au plus). Le suivi écarte les gens hors du terrain : on repart de raw.csv. Trop court ou couleur douteuse : None."""
+    colors = Path(__file__).parent / "match_colors.json"
+    if not ((D / "raw.csv").exists() and colors.exists()):
+        return None
+    import cv2
+
+    from colors import shirt_lab
+
+    ref_col = json.loads(colors.read_text())
+    out = defaultdict(list)
+    for r in csv.DictReader(open(D / "raw.csv")):
+        j = int(r["frame"]) // S
+        if max(i, k - round(10 / DT)) <= j < min(k, n):
+            box = tuple(float(r[c]) for c in ("x1", "y1", "x2", "y2"))
+            x, y, h = (box[0] + box[2]) / 2, box[3], box[3] - box[1]
+            top, bot = TOUCH[j] or LINES[j][0], LINES[j][1]
+            far = [(top[0] * x + top[1] - y) / h] if top else []
+            far += [(y - bot[0] * x - bot[1]) / h] if bot else []
+            if far and -0.05 < max(far) < 0.8:
+                out[r["id"]].append((j, box))
+    cap = cv2.VideoCapture(str(D / "tracking.mp4"))
+    best = None
+    for boxes in out.values():
+        if len(boxes) < 8:
+            continue
+        labs = []
+        for j, box in boxes[::max(1, len(boxes) // 8)]:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, j)
+            ok, img = cap.read()
+            lab = shirt_lab(img, box) if ok else None
+            if lab is not None:
+                labs.append(lab)
+        if not labs:
+            continue
+        lab = np.median(labs, axis=0)
+        d = {c: min(float(np.linalg.norm(lab - np.array(v))) for v in ref_col[c]) for c in ("J", "S", "R")}
+        c = min(d, key=d.get)
+        if c != "R" and d[c] < 45 and (best is None or len(boxes) > best[0]):
+            best = (len(boxes), {"J": "equipe_1", "S": "equipe_2"}[c])
+    cap.release()
+    return best[1] if best else None
+
+
 # arrêts de jeu : balle vue 3 fois au-delà d'une ligne (touche ou but). Un ballon en l'air paraît souvent dehors à cause de la
 # perspective : l'arrêt n'est retenu que si la balle y ralentit, y reste 2,5 s, ou disparaît ensuite plus d'une seconde.
 outside = [j for j in range(n) if seen[j] and not inside(j, *xy[j])]
@@ -294,14 +342,32 @@ for j in outside:
         runs[-1].append(j)
     else:
         runs.append([j])
+def vanish(r):
+    """ballon qui franchit une ligne en plein vol et n'est plus revu dans la continuité de sa course : but, ou sortie au-delà
+    des panneaux. Il était suivi (3 images vues sur 4), rapide et s'éloignait du terrain. Le vol est prolongé d'une image à l'autre."""
+    j = r[-1]
+    u = [k for k in range(max(0, j - 4), j) if seen[k]]
+    if len(u) < 3 or not inside(u[0], *xy[u[0]]):
+        return False
+    v = (ref[j] - ref[u[0]]) / (j - u[0])
+    if np.linalg.norm(v) / href[j] < 0.3:
+        return False
+    w = (xy[j] - xy[u[0]]) / (j - u[0])
+    if inside(j, *(xy[j] + 3 * w), 5):
+        return False
+    return not any(seen[k] and np.linalg.norm(ref[k] - ref[j] - v * (k - j)) / href[j] < 0.35 * (k - j) + 0.3 for k in range(j + 1, min(n, j + 5)))
+
+
 dead = [False] * n
 last_dead = -1
+stops = []
 for r in runs:
-    if len(r) < 3 or r[0] <= last_dead:
+    gone = vanish(r)
+    if (len(r) < 3 and not gone) or r[0] <= last_dead:
         continue
     slow = sum(float(np.linalg.norm(speed(j, 1))) < 0.15 for j in r if speed(j, 1) is not None)
     after = next((k for k in range(r[-1] + 1, n) if seen[k]), n)
-    if not (slow >= 3 or (r[-1] - r[0]) * DT >= 2.5 or (after - r[-1]) * DT > 1.0):
+    if not (gone or slow >= 3 or (r[-1] - r[0]) * DT >= 2.5 or (after - r[-1]) * DT > 1.0):
         continue
     # reprise : la balle est revue dans le terrain, libre (loin de tout joueur, donc pas une chaussure) et en mouvement,
     # sur au moins 3 images sur 6 (remise en touche, corner, six mètres)
@@ -315,7 +381,14 @@ for r in runs:
     for k in range(stop, max(back_in - 2, stop + 1) if back_in < n else n):
         dead[k] = True
     last_dead = back_in
-    print(f"ballon sorti à {stop * DT:.1f} s, " + (f"jeu repris à {back_in * DT:.1f} s" if back_in < n else "jeu non repris"))
+    g = GOAL[r[0]] or LINES[r[0]][2]
+    x, y = xy[r[0]]
+    by_goal = g is not None and -g[2] * (y - (g[0] * x + g[1])) > 0
+    team = None if by_goal or back_in >= n else thrower(stop, back_in)
+    stops.append({"debut_s": round(stop * DT, 2), "reprise_s": round(back_in * DT, 2) if back_in < n else "", "ligne": "but" if by_goal else "touche",
+                  "equipe_remise": team or "", "k": back_in})
+    print(f"ballon sorti à {stop * DT:.1f} s ({stops[-1]['ligne']}), " + (f"jeu repris à {back_in * DT:.1f} s" if back_in < n else "jeu non repris")
+          + (f", remise en touche de {team}" if team else ""))
 
 # possessions successives, avec la preuve que la balle a été vue sur le joueur
 poss = []
@@ -339,7 +412,9 @@ for p in poss:
         kept[-1]["end"] = p["end"]
     else:
         kept.append(p)
-poss = kept
+# remise en touche : le lanceur est hors du terrain, donc un joueur « en possession » depuis l'arrêt n'avait pas le ballon
+throws = [q["k"] for q in stops if q["equipe_remise"]]
+poss = [p for p in kept if not any(p["start"] < k <= p["end"] and dead[p["start"]] for k in throws)]
 if a.detail:
     for p in poss:
         print(f"   {p['start'] * DT:6.2f}-{p['end'] * DT:6.2f}  {p['who']:>5} {p['team']}" + ("  (arrêt)" if dead[p["start"]] else ""))
@@ -357,6 +432,12 @@ def loose(j):
     return True
 
 
+def M_foot(j, b):
+    """pieds d'une boîte dans le repère compensé."""
+    q = np.array([(b[2] + b[4]) / 2, b[5], 1.0])
+    return (M[min(j, len(M) - 1)] @ q)[:2] if (D / "cam.npy").exists() else q[:2]
+
+
 def travel(i, k):
     """plus grande distance entre la balle et son point de départ pendant le trajet, en hauteurs de joueur."""
     pts = [ref[j] for j in range(i, k + 1) if seen[j]]
@@ -367,13 +448,32 @@ free_ball = [loose(j) for j in range(n)]
 proven = lambda p, q: sum(free_ball[p["end"]:q["start"] + 1]) >= a.libre
 
 
+def apart(p, q):
+    """plus petite distance entre les pieds des deux joueurs pendant l'échange de la balle, en hauteurs de joueur."""
+    def foot(j, who):
+        b = where[j].get(who)
+        return M_foot(j, b) if b else hidden.get((j, who))
+    d = [np.linalg.norm(u - v) / href[j] for j in range(p["end"], q["start"] + 1)
+         for u, v in [(foot(j, p["who"]), foot(j, q["who"]))] if u is not None and v is not None]
+    return float(min(d)) if d else 0.0
+
+
+def leap(p, q):
+    """plus long saut de la balle entre deux images où elle est vue, pendant l'échange, en hauteurs de joueur."""
+    js = [j for j in range(p["end"], q["start"] + 1) if seen[j]]
+    return max((float(np.linalg.norm(ref[v] - ref[u])) / href[u] for u, v in zip(js, js[1:]) if v - u > 1), default=0.0)
+
+
 # une possession sans balle vue libre ni avant ni après est un saut du suivi sur des chaussures : on la retire
 m = 1
 while m < len(poss) - 1:
     p, q, r = poss[m - 1:m + 2]
     out, home = proven(p, q), proven(q, r)
     hop = p["who"] == r["who"] and not (out and home)   # aller-retour éclair : un vrai une-deux se voit dans les deux sens
-    if (hop or not (out or home)) and (q["end"] - q["start"]) * DT < 1.0:
+    # ballon jamais suivi d'un joueur à l'autre, ni à l'aller ni au retour, alors qu'ils étaient éloignés au moins une fois : impossible
+    far = p["who"] == r["who"] and not ((out and leap(p, q) < 2) or (home and leap(q, r) < 2)) \
+        and max(apart(p, q), apart(q, r)) > 1.5 and not any(dead[p["end"]:r["start"] + 1])
+    if far or ((hop or not (out or home)) and (q["end"] - q["start"]) * DT < 1.0):
         poss.pop(m)
         if p["who"] == r["who"]:
             p["end"] = r["end"]
@@ -448,6 +548,17 @@ if a.detail:
     for e in events:
         if e["resultat"] not in ("reussie", "ratee"):
             print("   écarté", {c: e[c] for c in ("depart_s", "arrivee_s", "de", "a", "resultat", "trajet_h", "balle_vue_pct")})
+
+with open(D / "possessions.csv", "w", newline="") as f:   # touches et conduites successives, lues par defense.py
+    w = csv.writer(f)
+    w.writerow(["debut_s", "fin_s", "joueur", "equipe", "arret", "trajet_suivant_h", "libre_suivant"])
+    for p, q in zip(poss, poss[1:] + [None]):
+        w.writerow([round(p["start"] * DT, 2), round(p["end"] * DT, 2), p["who"], p["team"], int(dead[p["start"]]),
+                    round(travel(p["end"], q["start"]), 2) if q else "", sum(free_ball[p["end"]:q["start"] + 1]) if q else ""])
+with open(D / "arrets.csv", "w", newline="") as f:
+    w = csv.DictWriter(f, ["debut_s", "reprise_s", "ligne", "equipe_remise"], extrasaction="ignore")
+    w.writeheader()
+    w.writerows(stops)
 
 cols = ["depart_s", "arrivee_s", "de", "equipe_de", "a", "equipe_a", "resultat", "trajet_h", "balle_vue_pct"]
 passes = [e for e in events if e["resultat"] in ("reussie", "ratee")]
