@@ -33,7 +33,16 @@ ap.add_argument("--shoes", action="store_true", help="pénalise les candidats pr
 ap.add_argument("--shoe-ref", type=float, default=0.05, help="part d'images avec un candidat aux pieds, pour un joueur sans fausses balles")
 ap.add_argument("--shoe-weight", type=float, default=1.0)
 ap.add_argument("--keeper", action="store_true", help="balle « dans les mains du gardien » après une prise (modèle fine-tuné : classe goalkeeper dans raw.csv)")
+ap.add_argument("--verif", action="store_true", help="utilise ball_score.csv (ball_verif.py) et le suivi à vitesse constante")
+ap.add_argument("--neutre", type=float, default=-0.5, help="note du vérificateur à partir de laquelle un candidat est plutôt le ballon")
+ap.add_argument("--touche", type=float, default=4.0, help="coût d'un changement de vitesse près d'un joueur")
+ap.add_argument("--casse", type=float, default=6.0, help="coût d'un changement de vitesse loin de tout joueur")
+ap.add_argument("--acc", type=float, default=0.15, help="écart de vitesse courant d'une image à l'autre (hauteurs de joueur par image)")
+ap.add_argument("--chute", type=float, default=0.035, help="changement de vitesse par image dû à la pesanteur et aux frottements (9,8 m/s2 = 0,035 hauteur par image au carré à stride 2)")
+ap.add_argument("--depl", type=float, default=1.0, help="poids du coût de déplacement après un changement de vitesse")
+ap.add_argument("--memoire", type=int, default=8, help="images sans détection au-delà desquelles la vitesse est oubliée")
 a = ap.parse_args()
+a.shoes = a.shoes or a.verif     # les boîtes des joueurs servent aussi à dire si le ballon est au contact
 folder = Path(a.folder)
 meta = json.loads((folder / "meta.json").read_text()) if (folder / "meta.json").exists() else {"stride": 1}
 S = meta["stride"]
@@ -56,23 +65,31 @@ def outside(j, x, y):
         o = max(o, -goal[2] * (y - (goal[0] * x + goal[1])))
     return o
 
-cands = defaultdict(list)   # j -> [(x, y, xr, yr, conf)]
-for r in (rr for f_ in a.raw.split(",") if (folder / f_).exists() for rr in csv.DictReader(open(folder / f_))):
-    c = float(r["conf"])
-    j = int(r["frame"]) // S
-    if c < a.min_conf or j >= NS:
-        continue
-    x, y = float(r["x"]), float(r["y"])
-    xr, yr = (M[j] @ np.array([x, y, 1.0]))[:2]
-    cands[j].append((x, y, float(xr), float(yr), c))
-# doublons (même position, plein cadre + tuiles) : on garde le plus confiant
-for j, lst in cands.items():
-    lst.sort(key=lambda q: -q[4])
-    keep = []
-    for q in lst:
-        if all(math.hypot(q[0] - k[0], q[1] - k[1]) > 6 for k in keep):
-            keep.append(q)
-    cands[j] = keep
+cands = defaultdict(list)   # j -> [(x, y, xr, yr, conf)], et la note du vérificateur avec --verif
+if a.verif:
+    for r in csv.DictReader(open(folder / "ball_score.csv")):
+        j = int(r["frame"]) // S
+        if j < NS and float(r["score"]) > -1.5:
+            x, y = float(r["x"]), float(r["y"])
+            xr, yr = (M[j] @ np.array([x, y, 1.0]))[:2]
+            cands[j].append((x, y, float(xr), float(yr), float(r["conf"]), float(r["score"])))
+else:
+    for r in (rr for f_ in a.raw.split(",") if (folder / f_).exists() for rr in csv.DictReader(open(folder / f_))):
+        c = float(r["conf"])
+        j = int(r["frame"]) // S
+        if c < a.min_conf or j >= NS:
+            continue
+        x, y = float(r["x"]), float(r["y"])
+        xr, yr = (M[j] @ np.array([x, y, 1.0]))[:2]
+        cands[j].append((x, y, float(xr), float(yr), c))
+    # doublons (même position, plein cadre + tuiles) : on garde le plus confiant
+    for j, lst in cands.items():
+        lst.sort(key=lambda q: -q[4])
+        keep = []
+        for q in lst:
+            if all(math.hypot(q[0] - k[0], q[1] - k[1]) > 6 for k in keep):
+                keep.append(q)
+        cands[j] = keep
 
 # échelle locale : hauteur d'un joueur (~1,8 m) à la position du candidat. Une même vitesse fait moins de pixels au loin.
 def height_model():
@@ -223,51 +240,136 @@ if a.shoes:
             r_ = [rate[who] for who, *box in players[j] if at_feet(q, box)]
             if r_:
                 shoe[(j, k)] = a.shoe_weight * math.log(max(r_) / a.shoe_ref)
-nodes = [(j, k) for j in range(NS) for k in range(len(cands[j]))]
-best, back = {}, {}
-for j in range(NS):
-    for k, (x, y, xr, yr, c) in enumerate(cands[j]):
-        h = size(j, y) * SCALE[j]
-        g = gain(c) - min(a.out_max, a.out_cost * max(0.0, outside(j, x, y) - 10)) - shoe.get((j, k), 0.0)
-        bs, bp = g - a.start_cost, None
-        for jp in range(max(0, j - a.max_gap), j):
-            gap = j - jp
-            for kp, (_x, _y, xp, yp, cp) in enumerate(cands[jp]):
-                d = math.hypot(xr - xp, yr - yp)
-                if d > a.vmax * h * gap ** 0.85:
-                    continue
-                s = best[(jp, kp)] + g - 0.5 * (d / (a.sigma * h)) ** 2 / gap - a.gap_cost * (gap - 1)
-                if s > bs:
-                    bs, bp = s, (jp, kp)
-        best[(j, k)], back[(j, k)] = bs, bp
+if a.verif:
+    note = lambda v: max(-3.0, min(3.0, 0.8 * (v - a.neutre)))     # apport d'un candidat selon la note du vérificateur
+    # Trajectoire par programmation dynamique du 2e ordre : un ballon en vol garde sa vitesse, une chaussure non. Le score d'un
+    # enchaînement u -> v dépend donc du déplacement précédent w -> u (écart de vitesse), et changer franchement de vitesse coûte un
+    # prix fixe : faible près d'un joueur (touche), fort loin de tous (rebond, erreur). Au-delà de --memoire images sans détection,
+    # la vitesse est oubliée.
+    def close(j, x, y):
+        """distance du point aux boîtes des joueurs, en hauteurs de joueur."""
+        return min((math.hypot(max(b[1] - x, 0, x - b[3]), max(b[2] - y, 0, y - b[4])) / max(b[4] - b[2], 1) for b in players[j]), default=9.0)
 
-# meilleure fin ; la trajectoire est ensuite complétée en remontant les départs : une seule trajectoire globale par
-# programmation dynamique ne couvre pas les coupures, on enchaîne donc plusieurs segments sur le temps restant
-used = set()
-segs = []
-while True:
-    free = [n for n in best if n not in used]
-    if not free:
-        break
-    end = max(free, key=lambda n: best[n])
-    if best[end] <= 0:
-        break
-    path, n = [], end
-    while n is not None and n not in used:
-        path.append(n); n = back[n]
-    path.reverse()
-    if len(path) < 3:
-        used.update(path); continue
-    segs.append(path); used.update(path)
-    # on interdit les candidats qui chevauchent ce segment dans le temps
-    j0, j1 = path[0][0], path[-1][0]
-    used.update(n for n in best if j0 <= n[0] <= j1)
+
+    N = []           # (j, k)
+    first = []       # indice du premier noeud de chaque image
+    for j in range(NS):
+        first.append(len(N))
+        N += [(j, k) for k in range(len(cands[j]))]
+    first.append(len(N))
+    J = np.array([q[0] for q in N])
+    R = np.array([cands[j][k][2:4] for j, k in N]).reshape(-1, 2)
+    HH = np.array([size(j, cands[j][k][1]) * SCALE[j] for j, k in N])
+    UN = np.array([note(cands[j][k][5]) - min(a.out_max, a.out_cost * max(0.0, outside(j, *cands[j][k][:2]) - 10)) for j, k in N])
+    KT = np.array([a.touche if close(j, *cands[j][k][:2]) < 0.4 else a.casse for j, k in N])
+    V = np.full(len(N), -np.inf); VB = [None] * len(N)     # meilleur score finissant en v, et l'arête (u, v) qui y mène
+    E = [None] * len(N)          # pour v : (prédécesseurs, scores, vitesses, arête précédente)
+    for v in range(len(N)):
+        j = J[v]
+        lo = first[max(0, j - a.max_gap)]
+        us = np.arange(lo, first[j])
+        V[v] = UN[v] - a.start_cost
+        if not len(us):
+            E[v] = (us, np.zeros(0), np.zeros((0, 2)), np.zeros(0, int)); continue
+        g = j - J[us]
+        d = R[v] - R[us]
+        dist = np.hypot(d[:, 0], d[:, 1])
+        ok = dist <= a.vmax * HH[v] * g ** 0.85
+        us, g, d, dist = us[ok], g[ok], d[ok], dist[ok]
+        if not len(us):
+            E[v] = (us, np.zeros(0), np.zeros((0, 2)), np.zeros(0, int)); continue
+        vel = d / g[:, None] / HH[v]
+        base = UN[v] - a.gap_cost * (g - 1)
+        sc = V[us] - KT[us] - a.depl * 0.5 * (dist / (a.sigma * HH[v])) ** 2 / g
+        pr = np.full(len(us), -1)
+        for i in np.where(g <= a.memoire)[0]:
+            w, s0, v0, _ = E[us[i]]
+            if not len(w):
+                continue
+            g0 = J[us[i]] - J[w]
+            near_ = g0 <= a.memoire
+            if not near_.any():
+                continue
+            dv = np.hypot(*(v0[near_] - vel[i]).T)
+            noise = np.sqrt(a.acc ** 2 * (0.5 / g0[near_] ** 2 + 0.5 / g[i] ** 2) + (a.chute * (g0[near_] + g[i]) / 2) ** 2)
+            c = s0[near_] - 0.5 * (dv / noise) ** 2
+            m = int(np.argmax(c))
+            if c[m] > sc[i]:
+                sc[i], pr[i] = c[m], np.where(near_)[0][m]
+        sc = sc + base
+        E[v] = (us, sc, vel, pr)
+        m = int(np.argmax(sc))
+        if sc[m] > V[v]:
+            V[v], VB[v] = sc[m], m
+
+    used = np.zeros(len(N), bool)
+    segs = []
+    while True:
+        free = np.where(~used)[0]
+        if not len(free):
+            break
+        end = free[np.argmax(V[free])]
+        if V[end] <= 0:
+            break
+        path, v, e = [], end, VB[end]
+        while v is not None and not used[v]:
+            path.append(v)
+            if e is None:
+                break
+            us, _s, _v, pr = E[v]
+            u, p = us[e], pr[e]
+            v, e = u, (VB[u] if p < 0 else p)
+        path.reverse()
+        if len(path) < 3:
+            used[path] = True; continue
+        segs.append([N[v] for v in path])
+        used[(J >= J[path[0]]) & (J <= J[path[-1]])] = True
+else:
+    nodes = [(j, k) for j in range(NS) for k in range(len(cands[j]))]
+    best, back = {}, {}
+    for j in range(NS):
+        for k, (x, y, xr, yr, c) in enumerate(cands[j]):
+            h = size(j, y) * SCALE[j]
+            g = gain(c) - min(a.out_max, a.out_cost * max(0.0, outside(j, x, y) - 10)) - shoe.get((j, k), 0.0)
+            bs, bp = g - a.start_cost, None
+            for jp in range(max(0, j - a.max_gap), j):
+                gap = j - jp
+                for kp, (_x, _y, xp, yp, cp) in enumerate(cands[jp]):
+                    d = math.hypot(xr - xp, yr - yp)
+                    if d > a.vmax * h * gap ** 0.85:
+                        continue
+                    s = best[(jp, kp)] + g - 0.5 * (d / (a.sigma * h)) ** 2 / gap - a.gap_cost * (gap - 1)
+                    if s > bs:
+                        bs, bp = s, (jp, kp)
+            best[(j, k)], back[(j, k)] = bs, bp
+
+    # meilleure fin ; la trajectoire est ensuite complétée en remontant les départs : une seule trajectoire globale par
+    # programmation dynamique ne couvre pas les coupures, on enchaîne donc plusieurs segments sur le temps restant
+    used = set()
+    segs = []
+    while True:
+        free = [n for n in best if n not in used]
+        if not free:
+            break
+        end = max(free, key=lambda n: best[n])
+        if best[end] <= 0:
+            break
+        path, n = [], end
+        while n is not None and n not in used:
+            path.append(n); n = back[n]
+        path.reverse()
+        if len(path) < 3:
+            used.update(path); continue
+        segs.append(path); used.update(path)
+        # on interdit les candidats qui chevauchent ce segment dans le temps
+        j0, j1 = path[0][0], path[-1][0]
+        used.update(n for n in best if j0 <= n[0] <= j1)
 
 track = {}   # j -> (x, y, xr, yr, conf, etat)
 for path in segs:
     pts = [(j, cands[j][k]) for j, k in path]
     for (j, q) in pts:
-        track[j] = (*q, "detectee")
+        track[j] = (*q[:5], "detectee")
     for (j0, q0), (j1, q1) in zip(pts, pts[1:]):
         for j in range(j0 + 1, j1):
             f = (j - j0) / (j1 - j0)

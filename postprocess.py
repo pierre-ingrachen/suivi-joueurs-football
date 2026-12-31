@@ -317,6 +317,8 @@ def calibrate(feats, model_cls):
     for _n, m in sorted(stable["goalkeeper"], key=lambda q: -q[0]):
         if len(gk) < 2 and all(float(np.linalg.norm(m - g)) > SAME_COLOR for g in gk) and dist_to(m, "R") > 15:
             gk.append(m)
+    if match and match.get("G"):      # mesurée sur plusieurs extraits du match (calib_gardiens.py) : plus sûre que sur un seul
+        gk = [np.float32(c) for c in match["G"]]
     for i, m in enumerate(gk):
         PROTO[f"G{i + 1}"] = [m]
     for k, v in PROTO.items():
@@ -455,6 +457,11 @@ for tid_, seq in per_track.items():
         i_ = 1
         while i_ < len(merged) - 1:
             u_, r_, v_ = merged[i_ - 1:i_ + 2]
+            # même chose pour un gardien dont le maillot tire vers celui d'une équipe (fumée, ombre) : gardien -> « joueur » -> gardien
+            if u_[0] == v_[0] == "G" and r_[0] in "JS" and v_[1] - r_[1] <= sc(50) and u_[2] + v_[2] > r_[2]:
+                u_[2] += r_[2] + v_[2]
+                del merged[i_:i_ + 2]
+                continue
             if u_[0] == v_[0] != r_[0] and "R" in (r_[0], u_[0]) and "G" not in (r_[0], u_[0]) and v_[1] - r_[1] <= 50 and u_[2] + v_[2] > (1 if u_[0] == "R" else 2) * r_[2]:
                 u_[2] += r_[2] + v_[2]
                 del merged[i_:i_ + 2]
@@ -559,8 +566,20 @@ n_total = {tid: len(v) for tid, v in blue.items()}
 # confirmée : >=10 frames pieds sur le terrain ET >= --min-pitch-frac (50 %) de sa durée sur le terrain
 # (un joueur sorti pour une touche reste confirmé ; un steward posé sur la ligne ne l'est pas)
 # gardiens (maillot ni jaune ni sombre) : exigence plus forte, des stewards en gilet vert/orange passent sinon pour un gardien -> >= 3 s sur le terrain
+# ... sauf si la couleur des gardiens est connue pour ce match et que la piste, toujours sur le terrain, l'a franchement : même exigence qu'un joueur
+known_gk = bool(args.colors) and "G" in json.loads(Path(args.colors).read_text())
+
+
+def sure_keeper(t):
+    if not known_gk or not labs_t[t] or on_pitch_count[t] < 0.9 * n_total[t]:
+        return False
+    m = np.median(labs_t[t], axis=0)
+    d = dist_to(m, cls_of[t])
+    return d <= 1.2 * SAME_COLOR and d < 0.75 * min(dist_to(m, "J"), dist_to(m, "S"), dist_to(m, "R"))
+
+
 confirmed = {tid for tid, c in on_pitch_count.items()
-             if c >= (sc(75, 10) if cls_of.get(tid) in ("G1", "G2") else MIN_ON_PITCH) and c >= args.min_pitch_frac * n_total[tid]}
+             if c >= (sc(75, 10) if cls_of.get(tid) in ("G1", "G2") and not sure_keeper(tid) else MIN_ON_PITCH) and c >= args.min_pitch_frac * n_total[tid]}
 staff &= confirmed
 print("pistes confirmées :", len(confirmed), "sur", len(blue))
 

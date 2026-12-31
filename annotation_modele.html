@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Qui est qui ?</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.4 system-ui,sans-serif;background:#15181c;color:#eceff2;height:100vh;display:grid;grid-template:auto 1fr/1fr 330px}
+header{grid-column:1/3;display:flex;gap:10px;align-items:center;padding:10px 14px;background:#20252b;flex-wrap:wrap}
+h1{font-size:16px;margin:0 auto 0 6px;font-weight:600}
+button{font:inherit;color:inherit;background:#333b44;border:1px solid #4a545f;border-radius:6px;padding:6px 11px;cursor:pointer}
+button:hover{background:#414b56}button:disabled{opacity:.4;cursor:default}button:focus-visible{outline:2px solid #fff}
+button.on{background:#e8edf2;color:#15181c}button.go{background:#1f7a4d;border-color:#2b9c64}
+#scene{overflow:auto;position:relative;background:#000}#vue{position:relative;transform-origin:0 0}
+#vue img{display:block;width:100%}
+.b{position:absolute;border:2px solid;cursor:pointer;padding:0;background:transparent;border-radius:2px}
+.b:hover{background:#ffffff30}.b.s{outline:3px solid #fff;z-index:3}.b.d{border-style:dashed;outline:2px solid #ff5d5d}
+.b span{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);white-space:nowrap;font-size:11px;background:#000c;padding:0 4px;border-radius:3px;color:#fff;pointer-events:none}
+.b.v span{color:#ffb84d}
+.equipe_1{border-color:#4f9dff}.equipe_2{border-color:#ffe14d}
+aside{padding:14px;overflow:auto;background:#1b1f24}
+aside h2{font-size:15px;margin:0 0 8px}aside p{margin:0 0 10px;color:#b9c2cb}
+#vig{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:10px}#vig img{height:150px;border-radius:4px}
+#noms button{display:flex;justify-content:space-between;width:100%;margin-bottom:4px;text-align:left}
+#noms small{color:#9aa5b0}#noms .pris{opacity:.45}#noms .moi{background:#e8edf2;color:#15181c;opacity:1}
+</style></head><body>
+<header>
+ <button id="m1">Méthode 1 : coups d'envoi</button><button id="m2">Méthode 2 : + contrôles</button>
+ <h1 id="titre"></h1>
+ <button id="pp">Étape précédente</button><button id="ps">Étape suivante</button>
+ <button id="ex" class="go">Exporter</button>
+</header>
+<main id="scene"><div id="vue"></div></main>
+<aside>
+ <div style="display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap"><span id="ims" style="display:flex;gap:6px"></span>
+ <button id="zm" aria-label="Dézoomer">−</button><button id="zp" aria-label="Zoomer">+</button></div>
+ <p id="etat"></p><h2 id="qui"></h2><div id="vig"></div><div id="noms"></div>
+</aside>
+<script>
+const D=/*DONNEES*/null, $=i=>document.getElementById(i), eq=n=>n<=10?"equipe_1":"equipe_2";
+let S={m:1,i:0,noms:{},vus:{}};
+try{S=Object.assign(S,JSON.parse(localStorage.getItem(D.cle)||"{}"))}catch(e){}
+let im=0,sel=null,z=1;
+const save=()=>{try{localStorage.setItem(D.cle,JSON.stringify(S))}catch(e){}};
+const pts=()=>D.points.filter(p=>S.m==2||p.type!="controle");
+const cle=p=>p.type+p.t.toFixed(2);
+// noms valables à une étape : ceux du dernier coup d'envoi, puis les corrections des contrôles précédents
+function noms(p){let r={};for(const q of pts()){if(q.t>p.t)break;const c=S.noms[cle(q)]||{};r=q.type=="controle"?{...r,...c}:{...c}}return r}
+function donner(nom){const p=pts()[S.i],c=S.noms[cle(p)]=S.noms[cle(p)]||{},av=noms(p),autre=Object.keys(av).find(n=>n!=sel&&av[n]==nom&&eq(n)==eq(sel));
+ if(av[sel]==nom){if(p.type!="controle")delete c[sel]}
+ else{if(autre){if(p.type=="controle")c[autre]=av[sel]||"";else delete c[autre]}c[sel]=nom;suivant(p)}
+ save();dessin()}
+function suivant(p){if(p.type=="controle")return;const a=noms(p);sel=Object.keys(p.images[im].box).map(Number).sort((x,y)=>x-y).find(n=>!a[n]&&eq(n)==eq(sel))
+ ||Object.keys(p.images[im].box).map(Number).sort((x,y)=>x-y).find(n=>!a[n])||sel;sel=String(sel)}
+function dessin(){
+ const L=pts();S.i=Math.min(S.i,L.length-1);const p=L[S.i];im=Math.min(im,p.images.length-1);const I=p.images[im],a=noms(p);
+ $("m1").className=S.m==1?"on":"";$("m2").className=S.m==2?"on":"";$("ex").textContent="Exporter la méthode "+S.m;
+ $("titre").textContent=(S.i+1)+"/"+L.length+" : "+p.titre;$("pp").disabled=!S.i;$("ps").disabled=S.i==L.length-1;
+ const v=$("vue");v.style.width=100*z+"%";v.innerHTML="";const g=new Image();g.src=I.src;v.append(g);
+ g.onload=()=>{if(g.parentNode!=v)return;for(const[n,b]of Object.entries(I.box)){const e=document.createElement("button"),W=g.naturalWidth,H=g.naturalHeight;
+  e.className="b "+eq(n)+(a[n]?"":" v")+(n==sel?" s":"")+(p.douteux.includes(n)?" d":"");
+  e.style.cssText=`left:${100*b[0]/W}%;top:${100*b[1]/H}%;width:${100*(b[2]-b[0])/W}%;height:${100*(b[3]-b[1])/H}%`;
+  const s=document.createElement("span");s.textContent=a[n]||"?";e.append(s);e.setAttribute("aria-label",a[n]||"joueur "+n);e.onclick=()=>{sel=n;dessin()};v.append(e)}};
+ $("ims").innerHTML="";p.images.forEach((q,k)=>{const b=document.createElement("button");b.textContent="Image "+(k+1);b.className=k==im?"on":"";b.onclick=()=>{im=k;dessin()};$("ims").append(b)});
+ const tous=new Set(p.images.flatMap(q=>Object.keys(q.box))),ok=[...tous].filter(n=>a[n]).length;
+ $("etat").textContent=p.type=="controle"?"Les noms sont déjà remplis. Clique seulement sur un joueur mal nommé ; pointillés rouges : numéros qui ont pu changer de joueur.":
+  `${ok} joueurs nommés sur ${tous.size} visibles. Un joueur peut n'apparaître que sur une autre image. Les gardiens sont remplis automatiquement.`;
+ $("vig").innerHTML="";$("noms").innerHTML="";$("qui").textContent=sel?"Qui est-ce ?":"Clique sur un joueur.";
+ if(!sel)return;(p.vignettes[sel]||[]).forEach(s=>{const i=new Image();i.src=s;$("vig").append(i)});
+ for(const j of D.joueurs[eq(sel)].joueurs){if(j.poste=="G")continue;const b=document.createElement("button"),pris=Object.keys(a).some(n=>n!=sel&&a[n]==j.nom);
+  b.innerHTML=`<span></span><small></small>`;b.children[0].textContent=j.maillot+"  "+j.nom;b.children[1].textContent=j.poste;b.className=a[sel]==j.nom?"moi":pris?"pris":"";b.onclick=()=>donner(j.nom);$("noms").append(b)}}
+function aller(d){S.i+=d;im=0;sel=null;save();dessin()}
+$("pp").onclick=()=>aller(-1);$("ps").onclick=()=>aller(1);
+$("m1").onclick=()=>{S.m=1;S.i=0;aller(0)};$("m2").onclick=()=>{S.m=2;S.i=0;aller(0)};
+$("zp").onclick=()=>{z=Math.min(4,z+.5);dessin()};$("zm").onclick=()=>{z=Math.max(1,z-.5);dessin()};
+$("ex").onclick=()=>{const L=pts(),vide=L.filter(p=>p.type!="controle"&&Object.keys(noms(p)).length<15);
+ if(vide.length&&!confirm("Moins de 15 joueurs nommés à : "+vide.map(p=>p.titre).join(" ; ")+". Exporter quand même ?"))return;
+ const o={methode:S.m,cle:D.cle,points:L.map(p=>({t:p.t,type:p.type,noms:noms(p)}))},l=document.createElement("a");
+ l.href=URL.createObjectURL(new Blob([JSON.stringify(o,null,1)],{type:"application/json"}));l.download=`annotations_methode${S.m}.json`;l.click()};
+dessin();
+</script></body></html>

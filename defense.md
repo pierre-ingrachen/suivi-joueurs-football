@@ -31,9 +31,13 @@ Deux autres lignes figurent dans `defense.csv` sans compter comme actions : `arr
 
 Les distances sont en hauteurs de joueur (~1,8 m). Aucun joueur, instant, position ou couleur n'est écrit en dur.
 
-### Pourquoi l'étape 5
+6. **Jeu arrêté.** Si la vitesse médiane des joueurs est sous 1,05 m/s autour du gain, tout le monde marche : faute, coup franc, remplacement. Le changement est un `arret`.
+7. **Équipe installée.** Si l'équipe garde ensuite le ballon plus de 3 s à plusieurs joueurs, le changement est sûr, même si l'instant exact n'a pas été vu.
+8. **Gardien.** Trois cas : il a le ballon, le vol du ballon disparaît sur lui (arrêt), ou le ballon perd sa vitesse vers le but à son contact (parade). Un défenseur frôlé juste avant son gardien ne compte pas. Un ballon dégagé derrière sa propre ligne de but donne un corner : ce n'est pas une récupération.
 
-La première version trouvait 7 actions sur 7 sur les extraits de réglage, et s'est effondrée sur des extraits neufs : 0 juste sur 1 et 3 en trop à 99:27, 5 en trop à 2:31. Quand le vrai ballon est caché ou hors champ, le suivi saute sur les chaussures d'un voisin, et chaque saut ressemble à un changement de possession. Modifier le suivi du ballon a été essayé (9 réglages) : chaque gain ici coûtait des passes justes ailleurs. Le programme garde donc ces positions, mais ne conclut que s'il a une preuve. Le prix à payer : une vraie action mal vue peut finir en `incertain`.
+### Pourquoi demander des preuves
+
+La première version trouvait 7 actions sur 7 sur les extraits de réglage, et s'est effondrée sur des extraits neufs : quand le vrai ballon est caché, le suivi sautait sur les chaussures d'un voisin, et chaque saut ressemblait à un changement de possession. Deux réponses : le programme ne conclut qu'avec une preuve, et un vérificateur (`ball_verif.py`) note maintenant chaque candidat pour écarter chaussures, mains et marques peintes.
 
 ### Corrections apportées aux passes au passage
 
@@ -43,40 +47,42 @@ La première version trouvait 7 actions sur 7 sur les extraits de réglage, et s
 
 ## 3. Résultats
 
-**La méthode n'est pas encore fiable sur des images neuves.** Neuf extraits d'une minute ont été tirés au hasard ; les actions ont été relevées à l'image avant de lire la sortie du programme.
+**La méthode n'est pas encore fiable sur des images neuves.** Dernier test : trois extraits d'une minute tirés au hasard, programme figé, actions relevées à l'image avant de lire la sortie, une seule exécution.
 
 | Extrait neuf | Actions réelles | Justes | Partielles | Manquées | En trop |
 |---|---|---|---|---|---|
-| 92:56 | 3 | 1 | 2 | 0 | 0 |
-| 67:25 | 0 | 0 | 0 | 0 | 0 |
-| 4:20 | 2 | 1 | 1 | 0 | 2 |
-| 89:25 | 1 | 0 | 1 | 0 | 1 |
-| 64:18 | 1 | 0 | 1 | 0 | 2 |
-| 31:13 | 1 | 0 | 0 | 1 | 1 |
-| 73:35 | 1 | 0 | 0 | 1 | 1 |
-| 32:53 | 0 | 0 | 0 | 0 | 2 |
-| 102:05 | 1 | 0 | 0 | 1 | 1 |
-| **Total** | **10** | **2** | **5** | **3** | **10** |
+| 104:18 | 0 | 0 | 0 | 0 | 2 |
+| 16:26 | 5 | 2 | 0 | 3 | 1 |
+| 83:06 | 3 | 0 | 1 | 2 | 0 |
+| **Total** | **8** | **2** | **1** | **5** | **3** |
 
-« Partielle » : le changement est trouvé, mais avec le mauvais joueur ou le mauvais type. Des règles ont été ajoutées entre ces extraits : seul 102:05 mesure la version finale. Quatre extraits plus anciens, lus avec une première version, donnaient 1 action trouvée sur 2 et 10 en trop.
+« Partielle » : le changement est trouvé, mais avec le mauvais joueur ou le mauvais type. Test précédent, avec l'ancien suivi du ballon : 10 réelles, 2 justes, 5 partielles, 3 manquées, 10 en trop sur 9 minutes. Le rythme des fausses actions est le même (environ une par minute), donc aucun progrès n'est démontré sur des images neuves, et plus de la moitié des vraies actions sont manquées. Avec si peu d'actions, l'écart entre les deux tests est à prendre avec prudence.
 
-Version finale sur les 20 extraits avec référence : 19 actions réelles, 11 justes, 3 partielles, 5 manquées, 2 en trop. Ce score ne prédit pas le résultat sur un autre extrait, car 19 de ces 20 extraits ont servi au réglage.
+Le test a montré deux défauts, corrigés depuis : gardien pris pour un joueur (sa couleur est maintenant mesurée une fois pour le match, `calib_gardiens.py`) et règles 7 et « adversaire au contact ». **La version corrigée n'a pas été testée sur un extrait neuf.** Sur les 23 extraits avec référence, tous utilisés pour le réglage : 25 actions réelles, 14 justes, 6 partielles, 5 manquées, 3 en trop. Ce score ne prédit pas le résultat ailleurs.
+
+**Test suivant, comparé à la liste officielle** (`eval_opta.py`, équipe et instant à 3 s près, pas le joueur). On compte les changements d'équipe en plein jeu :
+
+| Extraits | Réels | Trouvés | En trop |
+|---|---|---|---|
+| 23 extraits, presque tous de réglage | 36 | 23 | 4 |
+| **79:14 et 90:41, neufs, version figée avant** | 3 | 2 | 1 |
+
+Trois actions seulement sur les extraits neufs : trop peu pour conclure. Celle en trop suit un but non reconnu.
 
 | Erreur restante | Cause |
 |---|---|
-| 99:27, tacle du 10 manqué ; 31:13, interception du 5 manquée | le suivi du ballon saute sur une chaussure ou une main |
-| 73:35, gardien 21 manqué | fausse balle au bord du terrain |
-| 89:25, tacle donné au 16 au lieu du 19 ; 64:18, interception donnée au 6 au lieu du 8 | mauvais voisin du ballon |
-| 10:54, interception du 3 manquée et donnée au 4 ; 92:56, interception donnée au 15 au lieu du 14 | touche très brève mal attribuée : un joueur frôlé par le ballon est pris pour celui qui le touche, ou l'inverse |
-| 102:05, interception du 5 manquée | sur le dégagement, le suivi reste sur la chaussure d'un joueur |
-| 102:05, interception du 1 en trop | remplacements : ballon hors champ, suivi accroché aux chaussures |
+| 16:26, trois actions manquées | touches très brèves en 2 s ; joueur sombre non détecté dans les fumigènes |
+| 83:06, interception du 4 donnée au 5 deux secondes plus tard | ballon perdu de vue pendant 2,5 s |
+| première minute, interception du 8 | ballon non vu pendant 16 s avant l'action |
+| 4:20, 64:18, 89:25, 99:27, 83:06 | changement trouvé, mais tacleur ou type faux dans un groupe serré |
 
 ## 4. Limites
 
-- Le verrou est le suivi du ballon. Le remède le plus prometteur (non essayé) est un détecteur de ballon entraîné sur des images annotées avec chaussures, mains et marques peintes comme contre-exemples.
-- Peu d'actions : 19 en tout. Les pourcentages auraient peu de sens.
-- Les références ont été relevées par une seule lecture ; deux extraits revus par une deuxième personne (92:56 et 10:54) ont donné chacun une correction, il en reste donc probablement d'autres.
-- Les fautes, hors-jeu et remplacements ne sont pas reconnus ; un arrêt de jeu n'est vu que si le ballon sort ou est tenu dans les mains.
+- Une touche de moins de 0,2 s dans un groupe reste souvent attribuée au voisin.
+- Un joueur non détecté (fumigènes, joueur caché) ne peut recevoir aucune action.
+- Peu d'actions : 25 en tout. Les pourcentages auraient peu de sens.
+- Les références ont été relevées par une seule lecture ; plusieurs ont dû être corrigées ensuite, il reste donc probablement des erreurs. Celles du dernier test ont été lues sur des images centrées sur le ballon suivi.
+- Les fautes et hors-jeu ne sont pas reconnus en tant que tels.
 - Les `incertain` ne sont pas comptés : les totaux par joueur sont incomplets.
 - Un seul match testé.
 

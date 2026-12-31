@@ -31,6 +31,7 @@ vidéo
   -> postprocess.py   lignes du terrain, équipes par couleur, arbitres, gardiens, 22 emplacements
   -> suivi22.py       numéros fixes 1 à 22
   -> ball_detect.py   candidats « balle » à chaque image, puis recadrage agrandi là où elle manque
+  -> ball_verif.py    note de chaque candidat : ballon, ou chaussure, main, marque peinte
   -> track_ball.py    choix de la vraie trajectoire de la balle parmi les candidats
   -> passes.py        vols, touches, passes
 ```
@@ -143,6 +144,26 @@ Seules `reussie` et `ratee` comptent. Les autres sont affichées avec `--detail`
 | Première minute | réglage | 6/6 ; la passe 2->8 à 36,7 s, longtemps en suspens, est une fausse passe et n'est plus annoncée |
 | 86:00 | test, puis corrections (gardiens, passe courte) | 14/14 |
 | **40:30** | **test sur un extrait jamais vu, tiré au hasard** | **22 passes justes sur 25 annoncées** |
+
+**Version actuelle (nouveau suivi du ballon)**, mesurée sur des extraits de réglage seulement. Le tableau ci-dessus date de la version précédente.
+
+| Extrait | Justes | Fausses |
+|---|---|---|
+| 35:54 | 9/10 | 1 |
+| Première minute | 4/6 | 0 |
+| 86:00 (référence corrigée : 12 passes) | 12/12 | 1 |
+| 10:54 | 14/18 | 0 (3 avant) |
+
+La première minute recule : une passe est perdue car la reprise après une touche est estimée trop tard, l'autre n'est pas trouvée. À 40:30, les trois erreurs connues ont disparu, mais les passes modifiées n'ont pas été revues à l'image. 
+
+**Comparaison avec la liste officielle des actions** (`eval_opta.py`, équipe et instant à 2 s près, pas le joueur) :
+
+| Extraits | Passes officielles | Trouvées | Bonne issue | En trop |
+|---|---|---|---|---|
+| 23 extraits, presque tous de réglage | 229 | 188 | 179 | 38 |
+| **79:14 et 90:41, neufs, version figée avant** | 14 | 10 | 9 | 2 |
+
+Environ la moitié des passes en trop tombent pendant un arrêt de jeu. Quand presque tous les joueurs marchent, seule la dernière frappe (la remise en jeu) compte (`--pause`) ; un but n'est pas encore toujours reconnu (90:41, 22 s).
 
 **Comment lire ces chiffres :**
 

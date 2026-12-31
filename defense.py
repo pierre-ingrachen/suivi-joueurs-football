@@ -31,6 +31,8 @@ from pathlib import Path
 
 import numpy as np
 
+from cote import left_team
+
 ap = argparse.ArgumentParser()
 ap.add_argument("folder")
 ap.add_argument("--video", action="store_true")
@@ -43,6 +45,11 @@ ap.add_argument("--mains", type=float, default=10, help="durée (s) pendant laqu
 ap.add_argument("--apres", type=float, default=2, help="durée (s) après le gain pendant laquelle le ballon doit encore être vu")
 ap.add_argument("--droit", type=float, default=45, help="angle (degrés) sous lequel un ballon qui passe le gardien est dit non dévié")
 ap.add_argument("--loin", type=float, default=2, help="distance (hauteurs) à laquelle le ballon n'est plus au joueur")
+ap.add_argument("--vif", type=float, default=1.05, help="vitesse médiane (m/s) des joueurs autour du gain sous laquelle le jeu est arrêté")
+ap.add_argument("--installe", type=float, default=3, help="durée (s) de contrôle à plusieurs joueurs qui rend un changement d'équipe certain")
+ap.add_argument("--aveugle", type=float, default=1.0, help="durée (s) sans voir le ballon autour du gain au-delà de laquelle il est incertain")
+ap.add_argument("--prudence", default="", help="de = plus prudent, moins d'actions trouvées : changement incertain si le ballon reste disputé (d) ou si le changement précédent l'était (e)")
+ap.add_argument("--bras", type=float, default=0.15, help="distance (hauteurs) entre le vol prolongé et le gardien pour dire qu'il a capté le ballon")
 ap.add_argument("--vu", type=float, default=0.3, help="part minimale d'images où le ballon est vu, sur 3 s, pour croire le suivi")
 a = ap.parse_args()
 D = Path(a.folder)
@@ -119,6 +126,13 @@ for x in stops:
     p = next((p for p in live if 0 <= p["s"] - x["e"] <= round(0.5 / DT)), None)
     if x["team"] and p:
         x["team"] = p["team"]
+    # mieux encore : le ballon est vu quitter les mains de quelqu'un, c'est lui le lanceur
+    elif x["team"]:
+        for j in range(max(0, x["e"] - 4), min(n, x["e"] + 3)):
+            c = min(((gap(j, b), w) for w, b in boxes[j].items() if w not in KEEPERS), default=(9, "")) if seen[j] else (9, "")
+            if c[0] < 1:
+                x["team"] = team_at[j][c[1]]
+                break
 seqs = []
 for p in live:
     q = seqs[-1] if seqs else None
@@ -173,7 +187,7 @@ def caught(i, k, team):
                 b = boxes[m].get(w)
                 if b and team_of.get(w, side.get(w)) == team:
                     h = b[3] - b[1] if b[3] - b[1] > b[2] - b[0] else b[2] - b[0]     # gardien couché : boîte plus large que haute
-                    if math.hypot(max(b[0] - p[0], 0, p[0] - b[2]), max(b[1] - p[1], 0, p[1] - b[3])) / h < 0.4:
+                    if math.hypot(max(b[0] - p[0], 0, p[0] - b[2]), max(b[1] - p[1], 0, p[1] - b[3])) / h < a.bras:
                         return w, m
     return None
 
@@ -183,7 +197,7 @@ xs = defaultdict(list)
 for r in read("positions22.csv"):
     if r["equipe"] in TEAMS:
         xs[r["equipe"]].append(float(r["x_ref"]))
-left = min(xs, key=lambda t: np.mean(xs[t]))
+left = left_team(D)
 side = {"21": left, "22": TEAMS[1 - TEAMS.index(left)]}
 
 
@@ -209,6 +223,42 @@ for j in range(n):
         last[w] = j
 
 
+def pace(k):
+    """vitesse médiane (m/s) des joueurs de champ sur 2 s autour de l'image k : au pas, le jeu est arrêté (faute, coup franc,
+    remplacement, ballon rendu). Une hauteur de joueur vaut 1,8 m ; vitesses mesurées sur 0,8 s."""
+    d = round(0.4 / DT)
+    v = []
+    for j in range(max(d, k - round(1 / DT)), min(n - d, k + round(1 / DT) + 1)):
+        for w, b in boxes[j].items():
+            u, z = boxes[j - d].get(w), boxes[j + d].get(w)
+            if u and z and w not in KEEPERS:
+                p, q = (to_ref(i, (c[0] + c[2]) / 2, c[3]) for i, c in ((j - d, u), (j + d, z)))
+                h = (b[3] - b[1]) * math.sqrt(abs(float(np.linalg.det(M[j][:2, :2]))))
+                v.append(float(np.linalg.norm(q - p)) / h * 1.8 / (2 * d * DT))
+    return float(np.median(v)) if len(v) >= 20 else 9.0
+
+
+def parried(i, k, team):
+    """gardien de team qui repousse le ballon entre les images i et k : le ballon arrive vite sur lui, puis perd l'essentiel de sa
+    vitesse dans cette direction ; il est vu avant et après."""
+    for j in range(i + 1, min(k + 1, n - 1)):
+        if xy[j] is None:
+            continue
+        for w in KEEPERS:
+            b = boxes[j].get(w)
+            if not b or team_of.get(w, side.get(w)) != team or gap(j, b) > 0.8:
+                continue
+            u = [m for m in range(max(0, i - 3, j - 8), j + 1) if seen[m]]
+            v = [m for m in range(j, min(j + 7, n)) if seen[m]]
+            if len(u) < 2 or len(v) < 2:
+                continue
+            h = max(b[3] - b[1], b[2] - b[0]) * math.sqrt(abs(float(np.linalg.det(M[j][:2, :2]))))
+            p, q = ((to_ref(c[-1], *xy[c[-1]]) - to_ref(c[0], *xy[c[0]])) / (c[-1] - c[0]) / h for c in (u, v))
+            if np.linalg.norm(p) > 0.3 and float(p @ q) < 0.3 * float(p @ p):
+                return w, j
+    return None
+
+
 def disputed(k, team, loser):
     """le ballon est-il resté au moins aussi près des adversaires que de l'équipe team pendant les 2 s qui suivent l'image k ?"""
     ours = theirs = 0
@@ -218,7 +268,7 @@ def disputed(k, team, loser):
         d = {t: min((gap(j, b) for w, b in {**boxes[j], **{w: b for w, b in ghost[j].items() if w == loser}}.items() if w not in KEEPERS and team_at[j].get(w) == t), default=9.0) for t in TEAMS}
         o = d[TEAMS[1 - TEAMS.index(team)]]
         ours += d[team] < 0.5 and o > d[team] + 0.3
-        theirs += o < d[team]
+        theirs += o < d[team] and o < 0.5
     return theirs >= ours
 
 
@@ -244,16 +294,36 @@ def elsewhere(p):
     return sum(seen[j] and p["who"] in boxes[j] and gap(j, boxes[j][p["who"]]) > a.loin for j in range(p["s"], min(p["e"] + 1, n))) >= 2
 
 
+def at_contact(p, q):
+    """adversaire au contact du ballon et du perdant au moment de la perte -> (distance, joueur, image) ou None."""
+    i = p["e"]
+    # ballon arraché qui file vers un coéquipier du tacleur : adversaire au contact de la balle et du perdant au moment de la perte
+    best = None
+    for j in range(max(0, i - 2), min(n, i + 4)):
+        b = ghost[j].get(p["who"])       # le perdant est souvent masqué par le tacleur
+        if xy[j] is None or b is None:
+            continue
+        for w, c in ghost[j].items():
+            if team_at[j].get(w) == q["team"] and w not in KEEPERS and abs(c[3] - b[3]) <= 0.8 * (b[3] - b[1]) and gap(j, c) <= 0.15 and gap(j, c) < gap(j, b):
+                if best is None or gap(j, c) < best[0]:
+                    best = (gap(j, c), w, j)
+    return best
+
+
 def classify(p, q):
     """p : dernière possession du perdant, q : première du gagnant -> (type, joueur, image)."""
-    if q["who"] in KEEPERS:
-        return "gardien", q["who"], q["s"]
-    c = caught(p["e"], q["s"], q["team"])
+    c = caught(p["e"], q["s"], q["team"]) or parried(p["e"], q["s"], q["team"])
+    if q["who"] in KEEPERS and not c:
+        # ballon perdu de vue avant d'arriver à lui (tir à côté, puis un autre ballon dans les mains) : rien ne le prouve
+        far = (q["s"] - p["e"]) * DT > 1.5 and sum(seen[max(p["e"], q["s"] - round(1.5 / DT)):q["s"]]) < 3
+        return ("incertain", "", q["s"]) if far else ("gardien", q["who"], q["s"])
     if c:
         return "gardien", c[0], c[1]
     i, k = p["e"], q["s"]
     if (p["e"] - p["s"]) * DT < a.tenu:
-        return "interception", q["who"], k             # le perdant n'avait pas encore le ballon : passe coupée ou mal reçue
+        # le perdant n'avait pas encore le ballon : passe coupée ou mal reçue, par l'adversaire au contact s'il y en a un
+        best = at_contact(p, q) if p["travel"] > a.contact else None
+        return ("interception", best[1], best[2]) if best and p["travel"] <= a.file else ("interception", q["who"], k)
     if p["travel"] <= a.contact and (k - i) * DT <= 1.0:
         # deux joueurs collés se cachent : le contact est cherché sur les images voisines où les deux boîtes existent
         for j in sorted(range(max(0, i - 3), min(k + 4, n)), key=lambda j: abs(j - i)):
@@ -266,19 +336,20 @@ def classify(p, q):
                 return "tacle", q["who"], k
             break
         return "interception", q["who"], k
-    # ballon arraché qui file vers un coéquipier du tacleur : adversaire au contact de la balle et du perdant au moment de la perte
-    best = None
-    for j in range(max(0, i - 2), min(n, i + 4)):
-        b = ghost[j].get(p["who"])       # le perdant est souvent masqué par le tacleur
-        if xy[j] is None or b is None:
-            continue
-        for w, c in boxes[j].items():
-            if team_at[j].get(w) == q["team"] and w not in KEEPERS and abs(c[3] - b[3]) <= 0.6 * (b[3] - b[1]) and gap(j, c) <= 0.15 and gap(j, c) < gap(j, b):
-                if best is None or gap(j, c) < best[0]:
-                    best = (gap(j, c), w, j)
-    if best and best[1] != q["who"] and p["travel"] <= a.file:
+    best = at_contact(p, q)
+    if best and p["travel"] <= a.file:
         return "tacle", best[1], best[2]
     return "interception", q["who"], k
+
+
+def corner(q):
+    """ballon repoussé derrière sa propre ligne de but : l'adversaire le garde (corner), ce n'est pas une récupération."""
+    x = next((x for x in stops if x["line"] == "but" and 0 <= x["s"] - q["e"] <= round(2.5 / DT)), None)
+    if not x or (q["e"] - q["s"]) * DT > 2.5 or any(p["who"] in KEEPERS for p in q["poss"]):
+        return False
+    j = min(x["s"], n - 1)
+    d = {w: gap(j, boxes[j][w]) for w in KEEPERS if w in boxes[j]} if xy[j] else {}
+    return bool(d) and team_of.get(min(d, key=d.get), side.get(min(d, key=d.get))) == q["team"]
 
 
 # 2. gains et changements par arrêt de jeu
@@ -286,6 +357,13 @@ events = []
 prev, doubt = None, False
 for q in held:
     first = q["poss"][0]
+    # ballon qui frôle un défenseur et finit chez son gardien : c'est le gardien qui le prend
+    if len(q["poss"]) > 1 and q["poss"][1]["who"] in KEEPERS and (first["e"] - first["s"]) * DT < a.tenu and (q["poss"][1]["s"] - first["e"]) * DT < 2:
+        first = q["poss"][1]
+    if prev and prev["team"] != q["team"] and corner(q):
+        if a.detail:
+            print(f"   corner    {sec(q['s']):6.2f}-{sec(q['e']):6.2f}  {q['team']}")
+        continue
     stop = between(prev["e"], q["s"]) if prev else next((x for x in stops if x["s"] <= q["s"]), None)
     if stop:
         doubt = False        # la reprise dit à qui est le ballon
@@ -305,12 +383,22 @@ for q in held:
             kind, who, k = classify(last, first)
             if (kind == "gardien" and passes_by(k, who)) or elsewhere(first):
                 kind, who, k = "incertain", "", k
-            if kind not in ("gardien", "incertain") and (hidden(prev["e"], q["s"] + round(a.apres / DT)) >= 1.0 or disputed(q["s"], q["team"], last["who"]) or doubt):
+            # équipe installée ensuite (plusieurs joueurs, plusieurs secondes) : le changement est sûr même si l'instant n'est pas vu
+            solid = len({c["who"] for c in q["poss"]}) >= 2 and control(q) >= a.installe and hidden(q["s"], q["e"]) < 1.0
+            if kind not in ("gardien", "incertain") and not solid and ((hidden(prev["e"], q["s"] + round(a.apres / DT)) >= a.aveugle and not (kind == "tacle" and k <= prev["e"] + 4)) or ("d" in a.prudence and disputed(q["s"], q["team"], last["who"])) or ("e" in a.prudence and doubt)):
                 kind, who, k = "incertain", "", q["s"]
             # perte non prouvée : si le ballon « revient » ensuite à la même équipe, la reprise ne l'est pas non plus
             doubt = kind == "incertain" and not doubt
+            if kind != "gardien" and pace(k) < a.vif:
+                events.append({"k": q["s"], "type": "arret", "joueur": "", "equipe": q["team"], "perdu_par": last["who"], "equipe_perdue": prev["team"],
+                               "note": "jeu arrêté (joueurs au pas)"})
+                doubt, prev = False, q
+                continue
             events.append({"k": k, "type": kind, "joueur": who, "equipe": q["team"], "perdu_par": last["who"], "equipe_perdue": prev["team"], "note": ""})
     prev = q
+goals = json.loads((D / "buts.json").read_text()) if (D / "buts.json").exists() else []
+if goals:      # rien ne compte entre un but et l'engagement
+    events = [e for e in events if not any(g["but_s"] < sec(e["k"]) < (g["reprise_s"] or 1e9) for g in goals)]
 for e in events:
     e["seconde"] = sec(e["k"])
     for c in ("joueur", "perdu_par"):
@@ -354,7 +442,8 @@ if a.video:
         cv2.rectangle(img, (0, H - 166), (W, H - 118), (30, 30, 30), -1)
         text = lambda label, x, col: cv2.putText(img, label, (x, H - 132), cv2.FONT_HERSHEY_SIMPLEX, 0.8, col, 2, cv2.LINE_AA)
         now = next((q for q in reversed(held) if q["s"] <= j), None)
-        live = now and not any(q["s"] <= j < q["e"] and q["s"] >= now["s"] for q in stops)
+        live = now and not any(q["s"] <= j < q["e"] and q["s"] >= now["s"] for q in stops) \
+            and not any(g["but_s"] + 1 < j * DT < (g["reprise_s"] or 1e9) for g in goals)
         text("BALLON : " + (now["team"] if live else "-"), 12, COL[now["team"]] if live else (200, 200, 200))
         for x, t in ((300, "equipe_1"), (740, "equipe_2")):
             c = Counter(e["type"] for e in events if e["equipe"] == t and e["k"] <= j)

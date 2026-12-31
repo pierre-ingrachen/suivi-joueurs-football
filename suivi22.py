@@ -16,6 +16,7 @@ import numpy as np
 
 ap = argparse.ArgumentParser()
 ap.add_argument("video"); ap.add_argument("folder"); ap.add_argument("--colors", default="match_colors.json")
+ap.add_argument("--no-video", action="store_true")
 a = ap.parse_args()
 D = Path(a.folder)
 stride = json.loads((D / "meta.json").read_text())["stride"]
@@ -149,6 +150,8 @@ for t in ("equipe_1", "equipe_2"):
 ref_by = {}
 for r in refs:
     ref_by.setdefault(int(r["frame"]), []).append(r)
+if a.no_video:
+    raise SystemExit
 wr = cv2.VideoWriter(str(D / "tracking.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps / stride, (W, H))
 cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
 for f in frames:

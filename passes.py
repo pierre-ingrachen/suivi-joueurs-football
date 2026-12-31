@@ -27,6 +27,8 @@ from pathlib import Path
 
 import numpy as np
 
+from cote import left_team
+
 from but import goalline
 from touche import touchline
 
@@ -44,8 +46,13 @@ ap.add_argument("--rebond", type=float, default=7.0, help="coût d'une cassure d
 ap.add_argument("--cache", type=float, default=3.0, help="surcoût d'une touche à une image où la balle n'est pas vue")
 ap.add_argument("--duel", type=int, default=5, help="images avant la touche où un second joueur compte comme au duel")
 ap.add_argument("--corps", type=float, default=0.25, help="surcoût (hauteurs) d'une touche du haut du corps, plus rare qu'une touche du pied")
-ap.add_argument("--vol", type=float, default=2.5, help="surcoût d'un changement d'équipe")
+ap.add_argument("--vol", type=float, default=1.0, help="surcoût d'un changement d'équipe")
 ap.add_argument("--lisse", type=float, default=0.08, help="bruit de position de la balle, en hauteurs de joueur")
+ap.add_argument("--courbe", type=float, default=3.0, help="courbure courante d'un vol (hauteurs/s2 ; la moitié de la pesanteur vaut 2,7)")
+ap.add_argument("--torsion", type=float, default=2.0, help="variation courante de cette courbure (hauteurs/s3)")
+ap.add_argument("--reste", type=float, default=0.6, help="coût par image d'un ballon resté aux pieds d'un joueur sans être à lui")
+ap.add_argument("--colle", type=float, default=0.25, help="vitesse relative (hauteurs par image) sous laquelle le ballon accompagne le joueur")
+ap.add_argument("--pause", type=float, default=0.55, help="vitesse médiane des joueurs (m/s) sous laquelle le jeu est arrêté : seule la frappe qui met fin à la pause est une passe")
 ap.add_argument("--detail", action="store_true", help="affiche les possessions et les échanges écartés")
 a = ap.parse_args()
 D = Path(a.folder)
@@ -60,7 +67,7 @@ xs = defaultdict(list)
 for r in pos:
     if r["equipe"].startswith("equipe"):
         xs[r["equipe"]].append(float(r["x_ref"]))
-left = a.gauche or min(xs, key=lambda t: np.mean(xs[t]))
+left = a.gauche or left_team(D)
 right = "equipe_2" if left == "equipe_1" else "equipe_1"
 side = {"gardien_gauche": left, "gardien_droit": right}
 
@@ -175,16 +182,11 @@ def flight_costs(i):
     A[:, 0] += END * float(seen[i])
     B = B + (t[:, None] ** np.arange(4) * we[:, None])[:, :, None] * q[:, None, :]
     C = C + we * (q ** 2).sum(1)
-    out = np.zeros(m)
-    for deg, sel in ((2, (N >= 4) & (t <= 1.0)), (3, (N >= 5) & (t > 1.0))):
-        k = np.where(sel)[0]
-        if not len(k):
-            continue
-        idx = np.add.outer(np.arange(deg + 1), np.arange(deg + 1))
-        G = A[k][:, idx] + 1e-6 * np.eye(deg + 1)
-        rhs = B[k][:, :deg + 1]
-        co = np.linalg.solve(G, rhs)
-        out[k] = np.maximum(C[k] - (co * rhs).sum((1, 2)), 0)
+    # accélération et sa variation retenues par des poids : la pesanteur et les frottements courbent un vol, pas une touche
+    idx = np.add.outer(np.arange(4), np.arange(4))
+    G = A[:, idx] + np.diag([1e-6, 1e-6, (a.lisse / a.courbe) ** 2, (a.lisse / a.torsion) ** 2])
+    co = np.linalg.solve(G, B)
+    out = np.maximum(C - (co * B).sum((1, 2)), 0)
     h = np.cumsum(H[i + 1:i + 1 + m]) / np.arange(1, m + 1)
     out = out / h ** 2 / a.lisse ** 2
     return out   # coût du vol i -> i+1, i+2...
@@ -194,6 +196,25 @@ FC = np.full((n, n), np.inf)
 for i in range(n - 1):
     c = flight_costs(i)
     FC[i, i + 1:i + 1 + len(c)] = c
+    if i + 1 + len(c) < n:      # ballon introuvable plus longtemps qu'un vol : le chemin reste possible, chaque image vue sautée coûte
+        FC[i, i + 1 + len(c):] = c[-1] + np.cumsum(W[i + 1 + len(c):])
+
+
+# un ballon qui reste aux pieds d'un joueur et avance à la même vitesse que lui est à lui : le laisser « en vol » coûte. Un
+# ballon qui le frôle va bien plus vite que lui et ne coûte rien.
+STAY = np.zeros(n)
+for j in range(1, n):
+    if xy[j] is None or xy[j - 1] is None:
+        continue
+    for who, b in where[j].items():
+        q = where[j - 1].get(who)
+        if q and gap(j, b) < a.proche:
+            rel = (xy[j] - xy[j - 1]) - np.array([(b[2] + b[4] - q[2] - q[4]) / 2, b[5] - q[5]])
+            if np.linalg.norm(rel) / (b[5] - b[3]) < a.colle:
+                STAY[j] = a.reste
+CS = np.cumsum(STAY)
+for i in range(n - 1):
+    FC[i, i + 1:] += np.r_[CS[i], CS[i + 1:n - 1]] - CS[i]     # images strictement entre le départ et l'arrivée
 
 
 def near(j, who):
@@ -246,13 +267,15 @@ team_of = {}
 for j in range(n):
     for b in at[j]:
         team_of[b[0]] = b[1]
+known_at = [j for j in range(n) if xy[j] is not None]
+J0, J1 = (known_at[0], known_at[-1]) if known_at else (0, n - 1)   # ballon pas encore trouvé au début, ou perdu à la fin
 node = [{} for _ in range(n)]             # node[j][qui] = (coût, précédent) ; qui = joueur, ou (None, équipe) pour un rebond
 best = {t: np.full(n, np.inf) for t in TEAMS}
 arg = {t: [None] * n for t in TEAMS}
 for j in range(n):
     if xy[j] is None:
         continue
-    free = FC[0, j] if j else 0.0
+    free = FC[J0, j] if j > J0 else 0.0
     came = {}
     for t in TEAMS:
         tot = best[t][:j] + U[:j] + FC[:j, j] if j else np.array([np.inf])
@@ -279,7 +302,7 @@ for j in range(n):
         node[j][(None, t)] = min((came[t][0] + a.rebond, came[t][1]), (free + a.rebond, None), key=lambda q: q[0])
         c = [(v[0], who) for who, v in node[j].items() if (who[1] if isinstance(who, tuple) else team_of[who]) == t]
         best[t][j], arg[t][j] = min(c, key=lambda q: q[0])
-ends = [(best[t][j] + (FC[j, n - 1] if j < n - 1 else 0.0), (j, arg[t][j])) for t in TEAMS for j in range(n) if arg[t][j] is not None]
+ends = [(best[t][j] + (FC[j, J1] if j < J1 else 0.0), (j, arg[t][j])) for t in TEAMS for j in range(n) if arg[t][j] is not None]
 state = [None] * n
 cur = min(ends, key=lambda q: q[0])[1] if ends else None
 while cur is not None:
@@ -472,7 +495,8 @@ while m < len(poss) - 1:
     hop = p["who"] == r["who"] and not (out and home)   # aller-retour éclair : un vrai une-deux se voit dans les deux sens
     # ballon jamais suivi d'un joueur à l'autre, ni à l'aller ni au retour, alors qu'ils étaient éloignés au moins une fois : impossible
     far = p["who"] == r["who"] and not ((out and leap(p, q) < 2) or (home and leap(q, r) < 2)) \
-        and max(apart(p, q), apart(q, r)) > 1.5 and not any(dead[p["end"]:r["start"] + 1])
+        and max(apart(p, q), apart(q, r)) > 1.5 and not any(dead[p["end"]:r["start"] + 1]) \
+        and sum(seen[q["start"]:q["end"] + 1]) < 5     # ballon bien vu sur lui : ce n'est pas un saut
     if far or ((hop or not (out or home)) and (q["end"] - q["start"]) * DT < 1.0):
         poss.pop(m)
         if p["who"] == r["who"]:
@@ -544,6 +568,39 @@ for m, (p, q) in enumerate(zip(poss, poss[1:])):
     events.append({"depart_s": round(i * DT, 2), "arrivee_s": round(k * DT, 2), "de": number(p["who"]), "equipe_de": p["team"],
                    "a": number(to), "equipe_a": team_to, "resultat": kind, "trajet_h": round(dist, 1),
                    "balle_vue_pct": round(100 * vu), "i": i, "k": k})
+# jeu arrêté sans que le ballon sorte (faute, hors-jeu, but) : presque tous les joueurs marchent. Ils se rendent le ballon, ce ne
+# sont pas des passes ; la dernière frappe de la pause est la remise en jeu, elle compte
+walk = defaultdict(dict)
+for r in pos:
+    walk[r["numero"]][int(r["frame"]) // S] = np.array([float(r["x_ref"]), float(r["y_ref"])])
+
+
+def pace(j, w=round(0.5 / DT)):
+    """vitesse médiane des joueurs autour de l'image j (m/s, une hauteur de joueur valant 1,8 m) ; None si trop peu sont vus."""
+    v = [np.linalg.norm(q[j + w] - q[j - w]) for q in walk.values() if j - w in q and j + w in q]
+    return float(np.median(v)) / href[j] * 1.8 / (2 * w * DT) if len(v) >= 8 else None
+
+
+speeds = [pace(j) for j in range(n)]
+
+
+def paused(j):
+    w = [v for v in speeds[max(0, j - round(1 / DT)):j + round(1 / DT) + 1] if v is not None]
+    return bool(w) and float(np.median(w)) < a.pause
+
+
+for e, f_ in zip(events, events[1:]):
+    if e["resultat"] in ("reussie", "ratee") and all(paused(j) for j in range(e["i"], f_["i"] + 1, 3)):
+        e["resultat"] = "jeu_arrete"
+# tirs.py déjà passé : un tir n'est pas une passe, et rien ne compte entre un but et l'engagement
+shots = read("tirs.csv") if (D / "tirs.csv").exists() else []
+goals = json.loads((D / "buts.json").read_text()) if (D / "buts.json").exists() else []
+for e in events:
+    if e["resultat"] in ("reussie", "ratee"):
+        if any(g["but_s"] + 0.6 < e["depart_s"] < (g["reprise_s"] or 1e9) for g in goals):
+            e["resultat"] = "apres_but"
+        elif any(abs(float(t["t"]) - e["depart_s"]) <= 0.6 and t["joueur"] == e["de"] and t["preuve"] == "tir vu" for t in shots):
+            e["resultat"] = "tir"
 if a.detail:
     for e in events:
         if e["resultat"] not in ("reussie", "ratee"):
@@ -607,6 +664,11 @@ if a.video:
             over = j >= e["k"]
             col = (255, 255, 255) if not over else (80, 220, 80) if e["resultat"] == "reussie" else (60, 60, 255)
             text(f"passe {e['de']} -> {e['a']} " + (e["resultat"] if over else "..."), 1100, col)
+        for t in [t for t in shots if 0 <= j * DT - float(t["t"]) <= (6 if t["resultat"] == "but" else 2.5)][-1:]:
+            label = {"but": "BUT", "arrete": "TIR ARRETE", "contre": "TIR CONTRE", "a_cote": "TIR A COTE"}[t["resultat"]]
+            cv2.rectangle(img, (0, H - 214), (W, H - 166), (30, 30, 30), -1)
+            cv2.putText(img, f"{label} : {t['joueur'] or 'buteur inconnu'} ({t['equipe']})", (12, H - 180), cv2.FONT_HERSHEY_SIMPLEX, 1.0,
+                        (80, 220, 80) if t["resultat"] == "but" else (255, 255, 255), 2, cv2.LINE_AA)
         wr.write(img)
         j += 1
     wr.release()

@@ -27,6 +27,7 @@ p.add_argument("--tracker", default="bytetrack.yaml")
 p.add_argument("--out", default="out")
 p.add_argument("--stride", type=int, default=1, help="ne traiter qu'une frame sur N (2 = 12,5 img/s, 3 = 8,3 img/s) ; les numéros de frame du CSV restent ceux de la vidéo d'origine")
 p.add_argument("--device", default=None, help="mps / cuda / cpu (défaut : détection automatique, MPS sur Mac)")
+p.add_argument("--detect-only", action="store_true", help="n'écrit que det.csv (toutes les détections, sans suivi), pour un extrait déjà suivi")
 a = p.parse_args()
 
 DEVICE = a.device or (0 if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu"))
@@ -43,7 +44,20 @@ model = YOLO(a.model)
 FT = "referee" in model.names.values()
 CLASSES = [k for k, v in model.names.items() if v in ("player", "goalkeeper", "referee")] if FT else [0]
 cap = cv2.VideoCapture(a.video)
-f = open(out / "raw.csv", "w", newline="")
+# det.csv : toutes les détections, y compris celles que le suivi écarte (piste non confirmée, joueur perdu)
+fd = open(out / "det.csv", "w", newline="")
+wd = csv.writer(fd)
+wd.writerow(["frame", "x1", "y1", "x2", "y2", "conf", "classe"])
+
+
+def save_all(predictor):   # appelé juste avant le suivi, qui ne garde que ses pistes confirmées
+    for r in predictor.results:
+        for (x1, y1, x2, y2), c, k in zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist(), r.boxes.cls.int().tolist()):
+            wd.writerow([n, round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1), round(c, 3), model.names[k]])
+
+
+model.add_callback("on_predict_postprocess_end", save_all)
+f = open(out / ("raw.csv" if not a.detect_only else "raw_vide.tmp"), "w", newline="")
 wr = csv.writer(f)
 wr.writerow(["frame", "id", "x1", "y1", "x2", "y2", "conf"] + (["classe"] if FT else []))
 n = 0
@@ -58,6 +72,13 @@ while True:
     ok, frame = cap.read()
     if not ok:
         break
+    if a.detect_only:
+        model.predict(frame, classes=CLASSES, conf=a.conf, imgsz=a.imgsz, device=DEVICE, verbose=False, agnostic_nms=True)
+        n += 1
+        done += 1
+        if done % 100 == 0:
+            print(f"{n} frames lues ({done / (time.time() - t0):.2f} img/s)", flush=True)
+        continue
     res = model.track(frame, persist=True, classes=CLASSES, conf=a.conf, imgsz=a.imgsz,
                       tracker=a.tracker, device=DEVICE, verbose=False,
                       agnostic_nms=True)[0]  # une seule boîte par personne : sinon « joueur » + « gardien » ou « arbitre » sur la même
@@ -69,4 +90,7 @@ while True:
     if done % 25 == 0:
         print(f"{n} frames lues, {done} traitées ({done / (time.time() - t0):.2f} img/s)", flush=True)
 f.close()
+fd.close()
+if a.detect_only:
+    (out / "raw_vide.tmp").unlink()
 print("terminé :", n, "frames lues,", done, "traitées")

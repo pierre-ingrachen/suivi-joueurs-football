@@ -17,3 +17,5 @@ demo_*/
 !finetuning/yolo11l_foot.pt
 !finetuning/yolo11l_foot_v2.pt
 !/yolo11l.pt
+!finetuning/ballon_verif.pt
+drive_foot/
