@@ -1,0 +1,122 @@
+{
+ "equipe_1": {
+  "nom": "PSG",
+  "joueurs": [
+   {
+    "nom": "Donnarumma",
+    "maillot": 1,
+    "poste": "G"
+   },
+   {
+    "nom": "Hakimi",
+    "maillot": 2,
+    "poste": "arrière droit"
+   },
+   {
+    "nom": "Marquinhos",
+    "maillot": 5,
+    "poste": "défenseur central"
+   },
+   {
+    "nom": "Pacho",
+    "maillot": 51,
+    "poste": "défenseur central"
+   },
+   {
+    "nom": "Nuno Mendes",
+    "maillot": 25,
+    "poste": "arrière gauche"
+   },
+   {
+    "nom": "Vitinha",
+    "maillot": 17,
+    "poste": "milieu"
+   },
+   {
+    "nom": "João Neves",
+    "maillot": 87,
+    "poste": "milieu"
+   },
+   {
+    "nom": "Fabián Ruiz",
+    "maillot": 8,
+    "poste": "milieu"
+   },
+   {
+    "nom": "Doué",
+    "maillot": 14,
+    "poste": "ailier droit"
+   },
+   {
+    "nom": "Dembélé",
+    "maillot": 10,
+    "poste": "avant-centre"
+   },
+   {
+    "nom": "Kvaratskhelia",
+    "maillot": 7,
+    "poste": "ailier gauche"
+   }
+  ]
+ },
+ "equipe_2": {
+  "nom": "Inter",
+  "joueurs": [
+   {
+    "nom": "Sommer",
+    "maillot": 1,
+    "poste": "G"
+   },
+   {
+    "nom": "Darmian",
+    "maillot": 36,
+    "poste": "défenseur central"
+   },
+   {
+    "nom": "Acerbi",
+    "maillot": 15,
+    "poste": "défenseur central"
+   },
+   {
+    "nom": "Bastoni",
+    "maillot": 95,
+    "poste": "défenseur central"
+   },
+   {
+    "nom": "Dumfries",
+    "maillot": 2,
+    "poste": "piston droit"
+   },
+   {
+    "nom": "Zalewski",
+    "maillot": 59,
+    "poste": "piston gauche"
+   },
+   {
+    "nom": "Barella",
+    "maillot": 23,
+    "poste": "milieu"
+   },
+   {
+    "nom": "Çalhanoğlu",
+    "maillot": 20,
+    "poste": "milieu"
+   },
+   {
+    "nom": "Carlos Augusto",
+    "maillot": 30,
+    "poste": "milieu / couloir"
+   },
+   {
+    "nom": "Lautaro Martínez",
+    "maillot": 10,
+    "poste": "attaquant"
+   },
+   {
+    "nom": "Thuram",
+    "maillot": 9,
+    "poste": "attaquant"
+   }
+  ]
+ }
+}

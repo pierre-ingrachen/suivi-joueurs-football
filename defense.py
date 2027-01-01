@@ -36,6 +36,7 @@ from cote import left_team
 ap = argparse.ArgumentParser()
 ap.add_argument("folder")
 ap.add_argument("--video", action="store_true")
+ap.add_argument("--garder", action="store_true", help="n'efface rien après un but supposé : periode.py décide, une fois l'engagement vu")
 ap.add_argument("--detail", action="store_true", help="affiche les séquences et les gains écartés")
 ap.add_argument("--controle", type=float, default=0.8, help="durée min (s) d'une séquence pour que l'équipe ait vraiment le ballon")
 ap.add_argument("--tenu", type=float, default=0.3, help="durée min (s) pendant laquelle le perdant avait le ballon, pour un tacle")
@@ -396,7 +397,7 @@ for q in held:
                 continue
             events.append({"k": k, "type": kind, "joueur": who, "equipe": q["team"], "perdu_par": last["who"], "equipe_perdue": prev["team"], "note": ""})
     prev = q
-goals = json.loads((D / "buts.json").read_text()) if (D / "buts.json").exists() else []
+goals = json.loads((D / "buts.json").read_text()) if (D / "buts.json").exists() and not a.garder else []
 if goals:      # rien ne compte entre un but et l'engagement
     events = [e for e in events if not any(g["but_s"] < sec(e["k"]) < (g["reprise_s"] or 1e9) for g in goals)]
 for e in events:

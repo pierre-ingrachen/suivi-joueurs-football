@@ -60,6 +60,7 @@ for r in read("ball_score.csv"):
         cand[int(r["frame"]) // S].append((float(r["x"]), float(r["y"]), float(r["score"])))
 track = {int(r["frame"]) // S: (float(r["x"]), float(r["y"])) for r in read("ball.csv") if r["etat"] == "detectee"}
 poss = [(float(p["debut_s"]), float(p["fin_s"]), p["joueur"], p["equipe"]) for p in read("possessions.csv")]
+given = [(float(p["depart_s"]), float(p["arrivee_s"]), p["equipe_de"]) for p in read("passes.csv") if p["resultat"] == "reussie"]
 stops = [(float(s["debut_s"]), float(s["reprise_s"]) if s["reprise_s"] else 1e9) for s in read("arrets.csv")]
 
 
@@ -215,6 +216,8 @@ def rejected(o):
         return "vient de plus loin (%.1f s)" % (first * DT)
     if g <= 0.7 and box[first][w][0] == OTHER[o["equipe"]] and first < o["j"] - 1:
         return "joué par un défenseur (%s)" % w
+    if any(b - 0.1 <= t < e and team != o["equipe"] for b, e, team in given):
+        return "passe adverse"
     if from_corner(first, x, y):
         return "corner"
     if any(b + 0.2 < t < e for b, e in stops):
@@ -306,8 +309,9 @@ def kickoff(j0, wait=20.0):
 
 rows, goals = [], []
 for b, e, att in fetes:
-    near = [o for o in F if o["equipe"] == att and b - 1 / DT <= o["j"] <= e + 1 / DT and rejected(o) in (None, "peu vu")]
-    near = near[:1] if near and rejected(near[0]) is None else sorted(near, key=lambda o: -o["note"])[:1]
+    near = [o for o in F if o["equipe"] == att and b - 4 / DT <= o["j"] <= e + 1 / DT and rejected(o) in (None, "peu vu")]
+    good = [o for o in near if rejected(o) is None]
+    near = good[-1:] or sorted(near, key=lambda o: -o["note"])[:1]
     if near:
         aimed = -0.5 < near[0]["u"] < 1.5      # sinon le ballon vu était la passe décisive : buteur inconnu
         j, who, how = near[0]["j"], near[0]["qui"] if aimed else "", "tir vu" if aimed else "tir non vu"
@@ -322,7 +326,8 @@ for o in F:
     t, why = o["j"] * DT, rejected(o)
     if a.detail:
         print("  %.1f par %s : %s" % (t, o["qui"], why or ("après un but" if dead(t) else outcome(o))))
-    if why or dead(t) or t - last < 1.5:
+    skip = any(abs(g["but_s"] - t) < 1 for g in goals) if a.engagement else dead(t)      # par morceaux : periode.py confirmera le but
+    if why or skip or t - last < 1.5:
         continue
     last = t
     rows.append(dict(t=round(t, 2), joueur=o["qui"], equipe=o["equipe"], resultat=outcome(o), vitesse_ms=round(o["v"]), preuve="tir vu"))

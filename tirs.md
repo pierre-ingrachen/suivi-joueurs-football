@@ -15,6 +15,8 @@ résultat, preuve) et `buts.json` (instant du but, instant de la reprise). `pass
 4. **Les autres résultats** : `arrete` (ballon au gardien), `contre` (vol coupé par un défenseur), `a_cote`.
 5. **La reprise** : après un but, rien ne compte jusqu'à l'engagement, reconnu quand chaque équipe est de son côté de la ligne
    médiane pendant 1,5 s.
+6. **La confirmation, sur une période longue** (`periode.py`) : un but supposé n'efface rien à lui seul. Il est retenu si l'engagement est vu
+   35 à 200 s après, refusé si le jeu continue (au moins 2 passes entre 3 et 40 s) sans engagement, sinon la page pose la question.
 
 ## Résultats (comparés à la liste officielle, 25 extraits qui ont tous servi au réglage)
 
@@ -28,8 +30,9 @@ résultat, preuve) et `buts.json` (instant du but, instant de la reprise). `pass
 
 ## Limites
 
-- Les seuils de la célébration viennent de 3 buts seulement ; aucun essai sur un extrait neuf.
+- Les seuils de la célébration viennent de 3 buts seulement. Premier essai neuf (19:00-24:00) : le but trouvé, plus un faux à 21:46, écarté
+  depuis par la confirmation ; cette correction n'a pas encore été essayée sur un extrait neuf.
 - Un but sans célébration serait manqué ; un but refusé mais fêté serait compté.
-- Aucun extrait ne contient à la fois un but et l'engagement qui suit : les deux n'ont été vérifiés que séparément.
+- Un seul extrait contient à la fois un but et l'engagement qui suit (19:00-24:00).
 - Tireur sans boîte : but « inconnu » (104:18). L'instant peut être celui de la passe décisive (1 à 2 s d'écart).
 - Tirs manqués : 73:35 (contré, ballon masqué) et 99:27 (ballon vu sur 3 images).

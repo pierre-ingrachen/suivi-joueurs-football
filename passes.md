@@ -211,3 +211,24 @@ Même chose avec `debut_60s` (début à 0 s) et `test_86m00` (début à 5160 s).
 **Reproductibilité.** Le programme, les poids du modèle, les couleurs du match et les références sont dans le dépôt ; la vidéo ne l'est pas. Sur une autre machine ou une autre version des bibliothèques, les détections peuvent varier légèrement, donc quelques passes aussi. Cela n'a été vérifié que sur un seul ordinateur.
 
 Sorties dans `out_NOM/` : `passes.csv` (une ligne par passe), `passes_joueurs.csv` (totaux par joueur), `passes_tracking.mp4` (vidéo annotée).
+
+## Reprise du jeu et tireur (2027-01-01)
+
+Après une sortie, la reprise était datée au moment où le ballon était déjà libre, ce qui effaçait la passe de remise en jeu. Elle est maintenant datée à la
+frappe, en remontant la course du ballon. Un ballon posé une seconde puis joué doucement compte aussi comme une reprise (six mètres court), et le joueur
+au ballon à cet instant est le tireur. Sur 25 extraits de réglage : 194 passes officielles trouvées sur 243 (193 avant), 40 en trop (38 avant), dont une qui
+figure dans notre référence de la première minute.
+
+Les passes manquées sont surtout des remises en jeu (12 sur 18 avant cette correction) et des têtes (7 sur 13), contre 26 sur 183 en jeu courant. Une touche à
+la main n'est pas comptée, puisqu'elle part de derrière la ligne ; la liste officielle, elle, la compte.
+
+`ecartees.csv` garde les échanges non comptés et leur motif. La page de relecture (`relecture.py`) les propose comme moments à vérifier.
+
+## Passes sûres et passes à confirmer
+
+`accord.py` refait l'analyse avec douze réglages voisins et note combien de fois chaque passe revient. Sur 34 extraits déjà utilisés pour les réglages, une passe
+revue par au moins 11 variantes sur 12 est juste 84 fois sur 100 ; les autres, 27 fois sur 100. Une passe ratée de moins de 6 hauteurs de joueur est le plus souvent
+un ballon perdu au duel (10 cas sur 14).
+
+`periode.py` ne compte donc ni les unes ni les autres : la page de relecture les propose, avec les passes que seules des variantes trouvent. Effet sur ces extraits :
+21 passes en trop au lieu de 53, 216 passes officielles comptées au lieu de 234 sur 304. Effet sur une période neuve : non mesuré.

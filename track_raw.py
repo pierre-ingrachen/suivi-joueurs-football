@@ -28,6 +28,8 @@ p.add_argument("--out", default="out")
 p.add_argument("--stride", type=int, default=1, help="ne traiter qu'une frame sur N (2 = 12,5 img/s, 3 = 8,3 img/s) ; les numéros de frame du CSV restent ceux de la vidéo d'origine")
 p.add_argument("--device", default=None, help="mps / cuda / cpu (défaut : détection automatique, MPS sur Mac)")
 p.add_argument("--detect-only", action="store_true", help="n'écrit que det.csv (toutes les détections, sans suivi), pour un extrait déjà suivi")
+p.add_argument("--balle", type=float, default=None, help="écrit aussi ball_raw.csv (candidats du ballon, à partir de cette confiance) avec le même calcul : "
+               "mêmes candidats que ball_detect.py, sans repasser le réseau")
 a = p.parse_args()
 
 DEVICE = a.device or (0 if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu"))
@@ -57,6 +59,31 @@ def save_all(predictor):   # appelé juste avant le suivi, qui ne garde que ses 
 
 
 model.add_callback("on_predict_postprocess_end", save_all)
+if a.balle is not None:
+    from ultralytics.utils import nms, ops
+
+    BALL = [k for k, v in model.names.items() if v in ("ball", "sports ball")]
+    fb = open(out / "ball_raw.csv", "w", newline="")
+    wb = csv.writer(fb)
+    wb.writerow(["frame", "x", "y", "w", "h", "conf", "src"])
+
+    def share(predictor):
+        """la sortie brute du réseau contient déjà le ballon : on la trie une première fois pour lui, puis comme d'habitude pour les joueurs."""
+        if hasattr(predictor, "_partage"):
+            return
+        predictor._partage = usual = predictor.postprocess
+
+        def both(preds, img, orig_imgs, **kw):
+            b = nms.non_max_suppression(preds, a.balle, predictor.args.iou, BALL, max_det=predictor.args.max_det)[0].clone()
+            shape = (orig_imgs[0] if isinstance(orig_imgs, list) else orig_imgs[0].permute(1, 2, 0)).shape
+            b[:, :4] = ops.scale_boxes(img.shape[2:], b[:, :4], shape)
+            for x1, y1, x2, y2, c, _k in b.tolist():
+                wb.writerow([n, round((x1 + x2) / 2, 1), round((y1 + y2) / 2, 1), round(x2 - x1, 1), round(y2 - y1, 1), round(c, 3), "full"])
+            return usual(preds, img, orig_imgs, **kw)
+
+        predictor.postprocess = both
+
+    model.add_callback("on_predict_start", share)
 f = open(out / ("raw.csv" if not a.detect_only else "raw_vide.tmp"), "w", newline="")
 wr = csv.writer(f)
 wr.writerow(["frame", "id", "x1", "y1", "x2", "y2", "conf"] + (["classe"] if FT else []))
@@ -91,6 +118,8 @@ while True:
         print(f"{n} frames lues, {done} traitées ({done / (time.time() - t0):.2f} img/s)", flush=True)
 f.close()
 fd.close()
+if a.balle is not None:
+    fb.close()
 if a.detect_only:
     (out / "raw_vide.tmp").unlink()
 print("terminé :", n, "frames lues,", done, "traitées")

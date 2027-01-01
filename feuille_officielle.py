@@ -50,7 +50,7 @@ for e in D["events"]:
         continue
     for c in cols:
         total[team, name][c] += 1
-    detail.append([t, kind + ("" if ok else " (ratée)"), "", name, squad[team]["nom"]])
+    detail.append([t, "passe " + ("reussie" if ok else "ratee") if kind == "Pass" else cols[-1], "", name, squad[team]["nom"]])      # mêmes mots que feuille.py
 table = []
 for t in ("equipe_1", "equipe_2"):
     names = [j["nom"] for j in squad[t]["joueurs"]]

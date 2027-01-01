@@ -9,9 +9,9 @@ button{font:inherit;color:inherit;background:#333b44;border:1px solid #4a545f;bo
 button:hover{background:#414b56}button:disabled{opacity:.4;cursor:default}button:focus-visible{outline:2px solid #fff}
 button.on{background:#e8edf2;color:#15181c}button.go{background:#1f7a4d;border-color:#2b9c64}
 #scene{overflow:auto;position:relative;background:#000}#vue{position:relative;transform-origin:0 0}
-#vue img{display:block;width:100%}
+#vue img,#vue video{display:block;width:100%}#vue video{aspect-ratio:16/9}
 .b{position:absolute;border:2px solid;cursor:pointer;padding:0;background:transparent;border-radius:2px}
-.b:hover{background:#ffffff30}.b.s{outline:3px solid #fff;z-index:3}.b.d{border-style:dashed;outline:2px solid #ff5d5d}
+.b:hover{background:#ffffff30}.b.s{outline:3px solid #fff;z-index:3}.b.d{border-style:dashed;outline:2px solid #ff5d5d}.b.f{opacity:.45}
 .b span{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);white-space:nowrap;font-size:11px;background:#000c;padding:0 4px;border-radius:3px;color:#fff;pointer-events:none}
 .b.v span{color:#ffb84d}
 .equipe_1{border-color:#4f9dff}.equipe_2{border-color:#ffe14d}
@@ -35,44 +35,61 @@ aside h2{font-size:15px;margin:0 0 8px}aside p{margin:0 0 10px;color:#b9c2cb}
 </aside>
 <script>
 const D=/*DONNEES*/null, $=i=>document.getElementById(i), eq=n=>n<=10?"equipe_1":"equipe_2";
-let S={m:1,i:0,noms:{},vus:{}};
+let S={m:1,i:0,noms:D.depart||{},buts:{}};
 try{S=Object.assign(S,JSON.parse(localStorage.getItem(D.cle)||"{}"))}catch(e){}
 let im=0,sel=null,z=1;
 const save=()=>{try{localStorage.setItem(D.cle,JSON.stringify(S))}catch(e){}};
-const pts=()=>D.points.filter(p=>S.m==2||p.type!="controle");
+const coup=p=>p.type=="depart"||p.type=="engagement";
+// les questions sur les buts sont dans les deux méthodes ; l'engagement d'un but incertain n'apparaît que si la réponse est oui
+const pts=()=>D.points.filter(p=>(S.m==2||coup(p)||p.type=="but")&&(p.si===undefined||S.buts[p.si]===true));
 const cle=p=>p.type+p.t.toFixed(2);
 // noms valables à une étape : ceux du dernier coup d'envoi, puis les corrections des contrôles précédents
-function noms(p){let r={};for(const q of pts()){if(q.t>p.t)break;const c=S.noms[cle(q)]||{};r=q.type=="controle"?{...r,...c}:{...c}}return r}
+function noms(p){let r={};for(const q of pts()){if(q.t>p.t)break;const c=S.noms[cle(q)]||{};r=coup(q)?{...c}:{...r,...c}}return r}
 function donner(nom){const p=pts()[S.i],c=S.noms[cle(p)]=S.noms[cle(p)]||{},av=noms(p),autre=Object.keys(av).find(n=>n!=sel&&av[n]==nom&&eq(n)==eq(sel));
- if(av[sel]==nom){if(p.type!="controle")delete c[sel]}
- else{if(autre){if(p.type=="controle")c[autre]=av[sel]||"";else delete c[autre]}c[sel]=nom;suivant(p)}
+ if(av[sel]==nom){if(coup(p))delete c[sel]}
+ else{if(autre){if(!coup(p))c[autre]=av[sel]||"";else delete c[autre]}c[sel]=nom;suivant(p)}
  save();dessin()}
-function suivant(p){if(p.type=="controle")return;const a=noms(p);sel=Object.keys(p.images[im].box).map(Number).sort((x,y)=>x-y).find(n=>!a[n]&&eq(n)==eq(sel))
+function suivant(p){if(!coup(p))return;const a=noms(p);sel=Object.keys(p.images[im].box).map(Number).sort((x,y)=>x-y).find(n=>!a[n]&&eq(n)==eq(sel))
  ||Object.keys(p.images[im].box).map(Number).sort((x,y)=>x-y).find(n=>!a[n])||sel;sel=String(sel)}
+function boite(p,n,b,a,W,H){const e=document.createElement("button");
+ e.className="b "+eq(n)+(a[n]?"":" v")+(n==sel?" s":"")+(p.douteux.includes(n)?" d":p.type=="doute"?" f":"");
+ e.style.cssText=`left:${100*b[0]/W}%;top:${100*b[1]/H}%;width:${100*(b[2]-b[0])/W}%;height:${100*(b[3]-b[1])/H}%`;
+ const s=document.createElement("span");s.textContent=a[n]||"?";e.append(s);e.setAttribute("aria-label",a[n]||"joueur "+n);
+ e.onpointerdown=()=>{sel=n;const f=document.querySelector("#vue video");if(f)f.pause();dessin()};return e}
+// extrait en boucle : avant le passage douteux, les anciens noms ; après, les noms corrigés
+function film(p,v,a){let f=v.querySelector("video");
+ if(v.dataset.film!=cle(p)){v.innerHTML="";v.dataset.film=cle(p);f=document.createElement("video");f.src=p.video.src;f.muted=f.autoplay=f.playsInline=true;
+  f.onended=()=>{clearTimeout(f.t);f.t=setTimeout(()=>{if(f.isConnected&&f.ended){f.currentTime=0;f.play()}},1500)};v.append(f)}
+ const avant=S.i?noms(pts()[S.i-1]):{};let der=-1;cancelAnimationFrame(film.r);
+ const tour=()=>{if(!f.isConnected)return;const k=Math.min(p.video.box.length-1,Math.floor(f.currentTime*p.video.ips+.01));
+  if(k!=der){der=k;v.querySelectorAll(".b").forEach(x=>x.remove());const t=p.video.debut+k/p.video.ips,q=p.type=="doute"&&t<p.depuis?avant:a;
+   for(const[n,b]of Object.entries(p.video.box[k]))v.append(boite(p,n,b,q,1000,1000))}
+  film.r=requestAnimationFrame(tour)};tour()}
 function dessin(){
- const L=pts();S.i=Math.min(S.i,L.length-1);const p=L[S.i];im=Math.min(im,p.images.length-1);const I=p.images[im],a=noms(p);
+ const L=pts();S.i=Math.max(0,Math.min(S.i,L.length-1));const p=L[S.i];im=Math.max(0,Math.min(im,p.images.length-1));const I=p.images[im],a=noms(p);
  $("m1").className=S.m==1?"on":"";$("m2").className=S.m==2?"on":"";$("ex").textContent="Exporter la méthode "+S.m;
  $("titre").textContent=(S.i+1)+"/"+L.length+" : "+p.titre;$("pp").disabled=!S.i;$("ps").disabled=S.i==L.length-1;
- const v=$("vue");v.style.width=100*z+"%";v.innerHTML="";const g=new Image();g.src=I.src;v.append(g);
- g.onload=()=>{if(g.parentNode!=v)return;for(const[n,b]of Object.entries(I.box)){const e=document.createElement("button"),W=g.naturalWidth,H=g.naturalHeight;
-  e.className="b "+eq(n)+(a[n]?"":" v")+(n==sel?" s":"")+(p.douteux.includes(n)?" d":"");
-  e.style.cssText=`left:${100*b[0]/W}%;top:${100*b[1]/H}%;width:${100*(b[2]-b[0])/W}%;height:${100*(b[3]-b[1])/H}%`;
-  const s=document.createElement("span");s.textContent=a[n]||"?";e.append(s);e.setAttribute("aria-label",a[n]||"joueur "+n);e.onclick=()=>{sel=n;dessin()};v.append(e)}};
- $("ims").innerHTML="";p.images.forEach((q,k)=>{const b=document.createElement("button");b.textContent="Image "+(k+1);b.className=k==im?"on":"";b.onclick=()=>{im=k;dessin()};$("ims").append(b)});
+ const v=$("vue");v.style.width=100*z+"%";
+ if(p.video)film(p,v,a);else{v.innerHTML="";v.dataset.film="";const g=new Image();g.src=I.src;v.append(g);
+ g.onload=()=>{if(g.parentNode!=v)return;for(const[n,b]of Object.entries(I.box))v.append(boite(p,n,b,a,g.naturalWidth,g.naturalHeight))}}
+ $("ims").innerHTML="";if(p.video){const f=()=>$("vue").querySelector("video");for(const[x,g]of[["Lire / pause",()=>f().paused?f().play():f().pause()],["Revoir",()=>{f().currentTime=0;f().play()}],["Ralenti",()=>{f().playbackRate=f().playbackRate<1?1:.4}]]){const b=document.createElement("button");b.textContent=x;b.onclick=g;$("ims").append(b)}}
+ p.images.forEach((q,k)=>{const b=document.createElement("button");b.textContent="Image "+(k+1);b.className=k==im?"on":"";b.onclick=()=>{im=k;dessin()};$("ims").append(b)});
  const tous=new Set(p.images.flatMap(q=>Object.keys(q.box))),ok=[...tous].filter(n=>a[n]).length;
- $("etat").textContent=p.type=="controle"?"Les noms sont déjà remplis. Clique seulement sur un joueur mal nommé ; pointillés rouges : numéros qui ont pu changer de joueur.":
+ $("etat").textContent=p.type=="but"?"Le programme hésite : est-ce vraiment un but ?":p.type=="doute"?"Regarde les joueurs en pointillés rouges. Si un nom finit sur le mauvais joueur, clique sur ce joueur puis sur son vrai nom : l'échange se fait dans les deux sens. Sinon, étape suivante.":p.type=="controle"?"Les noms sont déjà remplis. Clique seulement sur un joueur mal nommé.":
   `${ok} joueurs nommés sur ${tous.size} visibles. Un joueur peut n'apparaître que sur une autre image. Les gardiens sont remplis automatiquement.`;
  $("vig").innerHTML="";$("noms").innerHTML="";$("qui").textContent=sel?"Qui est-ce ?":"Clique sur un joueur.";
+ if(p.type=="but"){$("qui").textContent="";for(const[x,w]of[["Oui, c'est un but",true],["Non",false]]){const b=document.createElement("button");b.textContent=x;b.className=S.buts[p.t]===w?"moi":"";b.onclick=()=>{S.buts[p.t]=w;save();aller(1)};$("noms").append(b)}return}
  if(!sel)return;(p.vignettes[sel]||[]).forEach(s=>{const i=new Image();i.src=s;$("vig").append(i)});
  for(const j of D.joueurs[eq(sel)].joueurs){if(j.poste=="G")continue;const b=document.createElement("button"),pris=Object.keys(a).some(n=>n!=sel&&a[n]==j.nom);
   b.innerHTML=`<span></span><small></small>`;b.children[0].textContent=j.maillot+"  "+j.nom;b.children[1].textContent=j.poste;b.className=a[sel]==j.nom?"moi":pris?"pris":"";b.onclick=()=>donner(j.nom);$("noms").append(b)}}
-function aller(d){S.i+=d;im=0;sel=null;save();dessin()}
+function aller(d){S.i=Math.max(0,Math.min(pts().length-1,S.i+d));im=0;sel=null;save();dessin()}
 $("pp").onclick=()=>aller(-1);$("ps").onclick=()=>aller(1);
 $("m1").onclick=()=>{S.m=1;S.i=0;aller(0)};$("m2").onclick=()=>{S.m=2;S.i=0;aller(0)};
 $("zp").onclick=()=>{z=Math.min(4,z+.5);dessin()};$("zm").onclick=()=>{z=Math.max(1,z-.5);dessin()};
-$("ex").onclick=()=>{const L=pts(),vide=L.filter(p=>p.type!="controle"&&Object.keys(noms(p)).length<15);
+$("ex").onclick=()=>{const L=pts(),muet=L.filter(p=>p.type=="but"&&S.buts[p.t]===undefined),vide=L.filter(p=>coup(p)&&Object.keys(noms(p)).length<15);
  if(vide.length&&!confirm("Moins de 15 joueurs nommés à : "+vide.map(p=>p.titre).join(" ; ")+". Exporter quand même ?"))return;
- const o={methode:S.m,cle:D.cle,points:L.map(p=>({t:p.t,type:p.type,noms:noms(p)}))},l=document.createElement("a");
+ if(muet.length){alert("Réponds d'abord à la question : "+muet.map(p=>p.titre).join(" ; "));return}
+ const o={methode:S.m,cle:D.cle,buts:Object.entries(S.buts).map(([t,v])=>[+t,v]),points:L.filter(p=>p.type!="but").map(p=>({t:p.t,type:p.type,depuis:p.depuis,noms:noms(p)}))},l=document.createElement("a");
  l.href=URL.createObjectURL(new Blob([JSON.stringify(o,null,1)],{type:"application/json"}));l.download=`annotations_methode${S.m}.json`;l.click()};
 dessin();
 </script></body></html>

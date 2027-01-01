@@ -55,6 +55,8 @@ def find(img, line, hm, sure=True, touch=None):
         post = v[np.rint(ys[:, None] - t * hs[:, None]).astype(int), xs[:, None]].mean(1)
         top = np.argsort(-post)[:40]
         top = top[post[top] > 0.35]
+        s = np.linspace(0.03, 0.97, 24)
+        e = np.array([[-4], [-2], [0], [2], [4]])
         for i in top:
             for k in top:
                 d = xs[k] - xs[i]
@@ -65,9 +67,8 @@ def find(img, line, hm, sure=True, touch=None):
                     xc = (touch[1] - b) / (a - touch[0])
                     if min(abs(xs[i] - xc), abs(xs[k] - xc)) < 2 * d:
                         continue
-                s = np.linspace(0.03, 0.97, 24)
                 bx, by = xs[i] + s * d, (ys[i] - hs[i]) * (1 - s) + (ys[k] - hs[k]) * s
-                bar = max(float(u[np.clip(np.rint(by + e).astype(int), 0, H - 1), np.rint(bx).astype(int)].mean()) for e in (-4, -2, 0, 2, 4))
+                bar = float(u[np.clip(np.rint(by + e).astype(int), 0, H - 1), np.rint(bx).astype(int)].mean(1).max())
                 sc = post[i] + post[k] + 1.5 * bar
                 if bar > 0.35 and (best is None or sc > best[0]):
                     best = (float(sc), float(xs[i]), float(ys[i]), float(hs[i]), float(xs[k]), float(ys[k]), float(hs[k]))

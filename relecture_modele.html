@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Relecture des actions</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.4 system-ui,sans-serif;background:#15181c;color:#eceff2;height:100vh;display:grid;grid-template:auto 1fr/1fr 370px}
+header{grid-column:1/3;display:flex;gap:10px;align-items:center;padding:10px 14px;background:#20252b}
+h1{font-size:16px;margin:0 auto 0 0;font-weight:600}
+button,.f{font:inherit;color:inherit;background:#333b44;border:1px solid #4a545f;border-radius:6px;padding:6px 11px;cursor:pointer}
+button:hover,.f:hover{background:#414b56}button:disabled{opacity:.4;cursor:default}button:focus-visible,.f:focus-within{outline:2px solid #fff}
+.on{background:#e8edf2;color:#15181c}.go{background:#1f7a4d;border-color:#2b9c64}.f input{position:absolute;opacity:0;width:1px}
+main{display:flex;flex-direction:column;min-height:0;min-width:0}
+#scene{position:relative;background:#000;overflow:auto;flex:1}#vue{position:relative;aspect-ratio:16/9;max-width:calc((100vh - 125px)*16/9);margin:auto}
+#vue video{width:100%;height:100%;display:block}#vide{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:30px;color:#b9c2cb}
+.b{position:absolute;border:2px solid;cursor:pointer;padding:0;background:transparent;border-radius:2px}.b:hover{background:#ffffff30}.b.s{outline:3px solid #fff;z-index:3}
+.b span{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);white-space:nowrap;font-size:11px;background:#000c;padding:0 4px;border-radius:3px;color:#fff;pointer-events:none}
+.equipe_1{border-color:#4f9dff}.equipe_2{border-color:#ffe14d}
+.bal{position:absolute;width:20px;height:20px;margin:-10px;border:2px solid #ff5d5d;border-radius:50%;pointer-events:none}.bal.i{border-style:dotted;opacity:.6}
+#barre{display:flex;gap:8px;align-items:center;padding:10px 14px;background:#1b1f24}#barre input{flex:1;min-width:60px}#h{font-variant-numeric:tabular-nums}
+aside{display:flex;flex-direction:column;min-height:0;background:#1b1f24}#fiche{padding:14px;border-bottom:1px solid #333b44}
+#fiche h2{font-size:16px;margin:0 0 4px}#fiche p{margin:0 0 10px;color:#b9c2cb}
+.g{display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-bottom:10px}.g button{text-align:left;padding:5px 8px}.g small{color:#9aa5b0;float:right}
+select{font:inherit;width:100%;padding:6px;background:#333b44;color:inherit;border:1px solid #4a545f;border-radius:6px;margin-bottom:10px}
+#liste{overflow:auto;flex:1;padding:6px}#liste button{display:grid;grid-template-columns:48px 1fr 18px;gap:6px;width:100%;text-align:left;background:none;border-color:transparent;padding:4px 8px}
+#liste button.on{background:#e8edf2}#liste .x{text-decoration:line-through;opacity:.5}#liste .q{color:#ffb84d}#liste .on.q{color:#8a5200}
+</style></head><body>
+<header><h1 id="titre"></h1><span id="bilan"></span><label class="f"><input type="file" id="fic" accept="video/*">Choisir la vidéo du match</label><button id="ex" class="go">Exporter</button></header>
+<main><div id="scene"><div id="vue"><div id="vide">Choisis la vidéo du match avec le bouton en haut à droite.<br>Elle reste sur ton ordinateur.</div></div></div>
+<div id="barre"><button id="lp">Lecture</button><button id="av">−2 s</button><button id="ap">+2 s</button><input type="range" id="pos" step="0.04" aria-label="Position dans la vidéo"><span id="h"></span><button id="vit">x1</button></div></main>
+<aside><div id="fiche"></div><div id="liste"></div></aside>
+<script>
+const D=/*DONNEES*/null,$=i=>document.getElementById(i);
+const Q={passe_reussie:"Passe réussie",passe_ratee:"Passe ratée",tacle:"Tacle",recuperation:"Interception / récup.",tir:"Tir",but:"But",gardien:"Action du gardien"};
+let A=D.actions.map((e,i)=>({...e,id:i,vu:false,ote:false})),sel=null,v=null,stop=null,vit=1;
+try{const s=JSON.parse(localStorage.getItem(D.cle)||"null");if(s)A=s}catch(e){}
+const save=()=>{try{localStorage.setItem(D.cle,JSON.stringify(A))}catch(e){}};
+const hh=t=>Math.floor(t/60)+":"+String(Math.floor(t%60)).padStart(2,"0"),act=()=>A.find(e=>e.id===sel);
+const camp=n=>n<=10?"equipe_1":n<=20?"equipe_2":n==21?D.gauche:D.droite;
+function nom(n,t){const L=D.noms[n]||[];let r=L.length?L[0][1]:"";for(const[d,x]of L)if(d<=t)r=x;return r}
+const compte=e=>e.quoi&&!e.ote;
+function el(tag,txt,cls){const e=document.createElement(tag);if(txt!==undefined)e.textContent=txt;if(cls)e.className=cls;return e}
+function liste(){const L=$("liste"),y=L.scrollTop;L.innerHTML="";A.sort((a,b)=>a.t-b.t);
+ for(const e of A){const b=el("button",undefined,(e.id===sel?"on ":"")+(e.ote?"x ":"")+(e.quoi?"":"q"));
+  b.append(el("span",hh(e.t)),el("span",e.quoi?Q[e.quoi]+" : "+(e.nom||"joueur ?"):"À vérifier : "+e.raison),el("span",e.vu?"✓":""));b.onclick=()=>choisir(e,true);L.append(b)}
+ L.scrollTop=y;const c=L.querySelector(".on");if(c)c.scrollIntoView({block:"nearest"});
+ $("titre").textContent="Relecture "+hh(D.debut)+" à "+hh(D.fin);$("bilan").textContent=A.filter(e=>e.vu).length+" vues sur "+A.length+", "+A.filter(compte).length+" actions comptées"}
+function fiche(){const F=$("fiche"),e=act();F.innerHTML="";
+ if(!e){F.append(el("h2","Aucune action choisie"),el("p","« Continuer » fait défiler la vidéo et s'arrête après chaque action. Si une action manque, arrête la vidéo et ajoute-la."));}
+ else{F.append(el("h2",hh(e.t)+" : "+(e.ote?"supprimée":e.quoi?Q[e.quoi]:"à vérifier")),
+  el("p",e.quoi?(e.nom||"Joueur inconnu : clique sur lui dans la vidéo")+(e.vers&&e.quoi=="passe_reussie"?" vers "+e.vers:""):(e.raison.startsWith("passe ")&&e.nom?"Pas comptée pour l'instant : "+e.raison+", de "+e.nom+". Touche 1 si elle est réussie, 2 si elle est ratée. Sinon, continue.":"Raison : "+e.raison+". S'il y a une action, choisis-la, puis clique sur le joueur. Sinon, continue.")));
+  const g=el("div",undefined,"g");Object.entries(Q).forEach(([k,x],i)=>{const b=el("button",x,e.quoi==k&&!e.ote?"on":"");b.append(el("small",i+1));b.onclick=()=>type(k);g.append(b)});
+  const s=el("button",e.ote?"Rétablir":"Supprimer");s.append(el("small","Suppr"));s.disabled=!e.quoi;s.onclick=oter;g.append(s);F.append(g);
+  const l=el("select");l.setAttribute("aria-label","Joueur");l.append(new Option("Joueur inconnu",""));
+  for(const t of["equipe_1","equipe_2"]){const o=document.createElement("optgroup");o.label=D.joueurs[t].nom;for(const j of D.joueurs[t].joueurs)o.append(new Option(j.maillot+"  "+j.nom,t+"|"+j.nom,false,e.nom==j.nom&&e.equipe==t));l.append(o)}
+  l.onchange=()=>{const[t,n]=l.value.split("|");if(n){e.equipe=t;e.nom=n}else e.nom="";maj();l.blur()};F.append(l)}
+ const r=el("div",undefined,"g"),c=el("button",e?(e.quoi?"Correct, continuer":"Pas d'action, continuer"):"Continuer","go"),n=el("button","Ajouter ici");c.append(el("small","Entrée"));n.append(el("small","A"));
+ c.onclick=continuer;n.onclick=ajouter;c.disabled=n.disabled=!v;r.append(c,n);F.append(r)}
+const maj=()=>{save();liste();fiche();peindre()};
+function type(k){const e=act();if(!e)return;e.quoi=k;e.ote=false;maj()}
+function oter(){const e=act();if(e&&e.quoi){e.ote=!e.ote;maj()}}
+function choisir(e,va){sel=e.id;attente=null;maj();if(va&&v){v.currentTime=Math.max(D.debut,e.t-1.5);stop=e.t+1;v.play()}}
+// la vidéo avance jusqu'à l'action suivante sans rien sauter : une action absente de la liste se voit au passage
+function continuer(){if(!v)return;const e=act(),de=e?e.t:v.currentTime;if(e)e.vu=true;
+ const q=A.find(x=>x.id!==sel&&(x.t>de||(x.t==de&&A.indexOf(x)>A.indexOf(e))));sel=null;maj();
+ if(e&&v.currentTime<e.t)v.currentTime=e.t;stop=q?q.t+1:D.fin;attente=q?q.id:null;if(v.currentTime<stop)v.play();else arret()}
+let attente=null;
+function arret(){v.pause();stop=null;if(attente!==null){sel=attente;attente=null;maj()}}
+function ajouter(){if(!v)return;v.pause();stop=attente=null;const e={t:+v.currentTime.toFixed(2),quoi:"passe_reussie",nom:"",equipe:"",id:Math.max(-1,...A.map(x=>x.id))+1,vu:true,ote:false,ajout:true};A.push(e);sel=e.id;maj()}
+let der=-1;
+function peindre(){if(!v)return;const k=Math.floor(v.currentTime/D.pas+.01),I=D.images[k]||[{},null],e=act();der=k;const V=$("vue");V.querySelectorAll(".b,.bal").forEach(x=>x.remove());
+ for(const[n,b]of Object.entries(I[0])){const x=nom(n,v.currentTime),c=el("button",undefined,"b "+camp(n)+(e&&x&&e.nom==x&&e.equipe==camp(n)?" s":""));c.append(el("span",x||"?"));
+  c.style.cssText=`left:${b[0]/19.2}%;top:${b[1]/10.8}%;width:${(b[2]-b[0])/19.2}%;height:${(b[3]-b[1])/10.8}%`;
+  c.onpointerdown=()=>{v.pause();const q=act();if(q){q.equipe=camp(n);q.nom=x;maj()}};V.append(c)}
+ if(I[1]){const c=el("div",undefined,"bal"+(I[1][2]?"":" i"));c.style.left=I[1][0]/19.2+"%";c.style.top=I[1][1]/10.8+"%";V.append(c)}}
+function tour(){if(v){const t=v.currentTime;if(stop!==null&&!v.paused&&t>=stop)arret();if(t>=D.fin&&!v.paused)v.pause();
+ if(Math.floor(t/D.pas+.01)!=der)peindre();$("pos").value=t;$("h").textContent=hh(t);$("lp").textContent=v.paused?"Lecture":"Pause"}requestAnimationFrame(tour)}
+$("fic").onchange=x=>{const f=x.target.files[0];if(!f)return;if(v)v.remove();$("vide").hidden=true;$("vide").style.display="none";v=document.createElement("video");v.muted=true;v.playsInline=true;v.src=URL.createObjectURL(f);
+ v.onloadedmetadata=()=>{if(v.duration<D.fin-1){alert("Cette vidéo est trop courte : il faut la vidéo entière du match.");return}const e=A.find(q=>!q.vu);v.currentTime=e&&A.some(q=>q.vu)?Math.max(D.debut,e.t-2):D.debut;v.playbackRate=vit;maj()};
+ v.onerror=()=>alert("Ce navigateur ne lit pas cette vidéo. Essaie avec Chrome.");$("vue").prepend(v)};
+const lire=()=>{if(v){stop=attente=null;v.paused?v.play():v.pause()}},saut=d=>{if(v){stop=null;v.currentTime=Math.min(D.fin,Math.max(D.debut,v.currentTime+d))}};
+$("lp").onclick=lire;$("av").onclick=()=>saut(-2);$("ap").onclick=()=>saut(2);$("pos").min=D.debut;$("pos").max=D.fin;$("pos").oninput=()=>{if(v){stop=attente=null;v.currentTime=+$("pos").value}};
+$("vit").onclick=()=>{vit=vit==1?1.5:vit==1.5?2:vit==2?.5:1;if(v)v.playbackRate=vit;$("vit").textContent="x"+vit};
+document.onkeydown=x=>{if(x.target.tagName=="SELECT"||x.metaKey||x.ctrlKey)return;const k=Object.keys(Q)[+x.key-1];
+ const f=x.key==" "?lire:x.key=="Enter"?continuer:x.key=="Delete"||x.key=="Backspace"?oter:x.key=="ArrowLeft"?()=>saut(-2):x.key=="ArrowRight"?()=>saut(2):x.key.toLowerCase()=="a"?ajouter:k?()=>type(k):null;if(f){x.preventDefault();f()}};
+$("ex").onclick=()=>{const sans=A.filter(e=>compte(e)&&!e.nom).length,non=A.filter(e=>!e.vu).length;
+ if((sans||non)&&!confirm((non?non+" moments pas encore relus. ":"")+(sans?sans+" actions sans joueur (sans équipe, elles ne seront pas exportées). ":"")+"Exporter quand même ?"))return;
+ const o={cle:D.cle,non_relues:non,actions:A.filter(e=>compte(e)&&e.equipe).map(({t,quoi,nom,equipe,ajout})=>({t,quoi,nom,equipe,ajout:!!ajout}))},l=document.createElement("a");
+ l.href=URL.createObjectURL(new Blob([JSON.stringify(o,null,1)],{type:"application/json"}));l.download="relecture.json";l.click()};
+maj();tour();
+</script></body></html>

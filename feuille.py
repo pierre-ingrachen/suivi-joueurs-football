@@ -3,6 +3,7 @@
 Usage : feuille.py SORTIE ANNOTATIONS.json --joueurs joueurs.json --out feuille.csv
 Un nom donné à un coup d'envoi vaut jusqu'au but suivant. Un nom corrigé lors d'un contrôle (méthode 2) vaut depuis le dernier moment
 douteux de ce joueur (croisement, disparition), ou à défaut depuis le milieu de l'intervalle entre les deux contrôles.
+ANNOTATIONS.json peut aussi être l'export de la page de relecture (relecture.py) : la feuille compte alors les actions relues.
 """
 import argparse
 import csv
@@ -13,6 +14,9 @@ from periode import Periode
 
 COLS = ["passes_tentees", "passes_reussies", "tacles", "interceptions_recuperations", "tirs", "buts", "actions_gardien"]
 UNKNOWN = "(non identifié)"
+# nom d'une action dans la page de relecture -> colonnes de la feuille
+QUOI = dict(passe_reussie=["passes_tentees", "passes_reussies"], passe_ratee=["passes_tentees"], tacle=["tacles"], recuperation=["interceptions_recuperations"],
+            tir=["tirs"], but=["tirs", "buts"], gardien=["actions_gardien"])
 
 
 def timeline(points, doubts, keepers, squad):
@@ -20,7 +24,7 @@ def timeline(points, doubts, keepers, squad):
     out = defaultdict(list)
     prev_t = None
     for p in sorted(points, key=lambda p: p["t"]):
-        fresh = p["type"] != "controle"
+        fresh = p["type"] not in ("controle", "doute")
         names = {n: v or UNKNOWN for n, v in p["noms"].items() if v or not fresh}
         if fresh:
             # tous replacés : les numéros non cliqués gardent leur ancien nom s'il est libre ; dernier nom et dernier numéro vont ensemble
@@ -41,8 +45,10 @@ def timeline(points, doubts, keepers, squad):
             if out[n] and out[n][-1][1] == name:
                 continue
             t = p.get("depuis", p["t"])
-            if not fresh and prev_t is not None:
-                near = [d for d, who in doubts if prev_t < d <= p["t"] and n in who]
+            if p["type"] == "doute":
+                t = p["depuis"]
+            elif not fresh and prev_t is not None:
+                near = [d for d, _fin, who in doubts if prev_t < d <= p["t"] and n in who]
                 t = near[-1] if near else (prev_t + p["t"]) / 2
             out[n].append((t, name))
         prev_t = p["t"]
@@ -57,20 +63,36 @@ def name_at(line, n, t):
     return next((name for since, name in reversed(got) if since <= t), got[0][1])
 
 
-def sheet(folder, notes, players):
-    P = Periode(folder)
+def named(folder, notes, players):
+    """(période, numéro -> noms dans le temps) d'après les clics de la page d'annotation."""
+    P = Periode(folder, notes.get("buts", []))
     squad = {t: [j["nom"] for j in players[t]["joueurs"] if j["poste"] != "G"] for t in ("equipe_1", "equipe_2")}
     keep = {t: next(j["nom"] for j in players[t]["joueurs"] if j["poste"] == "G") for t in squad}
     keepers = {"21": [(-1, keep[P.left])], "22": [(-1, keep[P.right])]}
-    points = [dict(p) for p in notes["points"]]
-    for p in points:        # un engagement compte depuis le but qui le précède : rien n'est compté entre les deux
-        g = [g["t"] for g in P.goals if g["t"] < p["t"]]
-        if p["type"] == "engagement" and g:
-            p["depuis"] = g[-1] + 0.6
-    line = timeline(points, P.doubts(), keepers, squad)
+    points = []
+    for p in map(dict, notes["points"]):
+        if p["type"] == "engagement":
+            g = [g["t"] for g in P.goals if g["t"] < p["t"] < g["t"] + 200]
+            if g:           # compte depuis le but : rien n'est compté entre les deux
+                p["depuis"] = g[-1] + 0.6
+            elif notes["methode"] == 1:
+                continue    # engagement demandé pour un faux but : la méthode 1 ne connaît que les vrais coups d'envoi
+            else:
+                p["type"] = "controle"
+        points.append(p)
+    return P, timeline(points, P.doubts(), keepers, squad)
+
+
+def sheet(folder, notes, players):
+    if "actions" in notes:          # actions relues une par une dans la page de relecture (relecture.py) : elles remplacent celles du calcul
+        P, line = Periode(folder), {}
+        actions = [dict(t=e["t"], quoi=QUOI[e["quoi"]], n="", nom=e["nom"] or UNKNOWN, equipe=e["equipe"]) for e in notes["actions"]]
+    else:
+        P, line = named(folder, notes, players)
+        actions = P.actions
     total, detail = defaultdict(Counter), []
-    for e in P.actions:
-        name = name_at(line, e["n"], e["t"]) if e["n"] else UNKNOWN
+    for e in actions:
+        name = e["nom"] if "nom" in e else name_at(line, e["n"], e["t"]) if e["n"] else UNKNOWN
         for q in e["quoi"]:
             total[e["equipe"], name][q] += 1
         detail.append([round(e["t"], 2), e["quoi"][-1] if e["quoi"][0] != "passes_tentees" else "passe " + ("reussie" if len(e["quoi"]) > 1 else "ratee"), e["n"], name, players[e["equipe"]]["nom"]])

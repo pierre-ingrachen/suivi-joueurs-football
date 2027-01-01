@@ -52,7 +52,9 @@ ap.add_argument("--courbe", type=float, default=3.0, help="courbure courante d'u
 ap.add_argument("--torsion", type=float, default=2.0, help="variation courante de cette courbure (hauteurs/s3)")
 ap.add_argument("--reste", type=float, default=0.6, help="coût par image d'un ballon resté aux pieds d'un joueur sans être à lui")
 ap.add_argument("--colle", type=float, default=0.25, help="vitesse relative (hauteurs par image) sous laquelle le ballon accompagne le joueur")
+ap.add_argument("--relance", type=float, default=0.08, help="vitesse (hauteurs par image) au-dessus de laquelle un ballon posé a été joué")
 ap.add_argument("--pause", type=float, default=0.55, help="vitesse médiane des joueurs (m/s) sous laquelle le jeu est arrêté : seule la frappe qui met fin à la pause est une passe")
+ap.add_argument("--garder", action="store_true", help="n'efface rien après un but supposé : periode.py décide, une fois l'engagement vu")
 ap.add_argument("--detail", action="store_true", help="affiche les possessions et les échanges écartés")
 a = ap.parse_args()
 D = Path(a.folder)
@@ -381,6 +383,27 @@ def vanish(r):
     return not any(seen[k] and np.linalg.norm(ref[k] - ref[j] - v * (k - j)) / href[j] < 0.35 * (k - j) + 0.3 for k in range(j + 1, min(n, j + 5)))
 
 
+def placed(j, j0):
+    """ballon posé puis joué doucement (six mètres ou coup franc court) : immobile une seconde dans les 3 s qui précèdent l'image j."""
+    for k in range(max(j0 + 1, j - round(3 / DT)), j - round(1 / DT)):
+        q = [m for m in range(k, k + round(1 / DT) + 1) if seen[m]]
+        if len(q) >= 9 and max(float(np.linalg.norm(ref[m] - ref[q[0]])) for m in q) < 0.25 * href[k]:
+            return True
+    return False
+
+
+def struck(j, j0):
+    """image où le ballon, vu libre à l'image j, a été joué : on remonte sa course tant qu'il avance (1 s au plus). Dater la reprise quand il
+    est déjà libre effacerait le joueur qui vient de la faire."""
+    k = j
+    for m in range(j - 1, max(j0, j - round(1 / DT)), -1):
+        if seen[m]:
+            if k - m > 3 or not inside(m, *xy[m]) or float(np.linalg.norm(ref[k] - ref[m])) / href[m] / (k - m) < a.relance:
+                break
+            k = m
+    return k
+
+
 dead = [False] * n
 last_dead = -1
 stops = []
@@ -397,9 +420,11 @@ for r in runs:
     back_in = n
     for k in range(r[-1] + 1, n - 2):
         win = [q for q in range(k, min(n, k + 6)) if seen[q] and inside(q, *xy[q]) and all(gap(q, b) > 0.4 for b in at[q])]
-        if len(win) >= 3 and np.linalg.norm(ref[win[-1]] - ref[win[0]]) / href[k] / (win[-1] - win[0]) > 0.15:
+        pace_ = np.linalg.norm(ref[win[-1]] - ref[win[0]]) / href[k] / (win[-1] - win[0]) if len(win) >= 3 else 0
+        if pace_ > 0.15 or (pace_ > a.relance and placed(win[0], r[-1])):
             back_in = win[0]
             break
+    back_in = struck(back_in, r[-1]) if back_in < n else n
     stop = max(r[0], 0)
     for k in range(stop, max(back_in - 2, stop + 1) if back_in < n else n):
         dead[k] = True
@@ -435,6 +460,15 @@ for p in poss:
         kept[-1]["end"] = p["end"]
     else:
         kept.append(p)
+# six mètres, corner, coup franc : le joueur au ballon à l'instant où le jeu reprend est le tireur, même si la trajectoire ne l'a pas retenu
+for q in stops:
+    k = q["k"]
+    if q["equipe_remise"] or k >= n or any(p["start"] <= k + 1 and p["end"] >= k - 1 for p in kept):
+        continue
+    c = min(((gap(m, b), b) for m in range(max(0, k - 3), k + 1) if seen[m] for b in at[m] if b[6]), key=lambda v: v[0], default=None)
+    if c and c[0] <= a.proche:
+        kept.append({"who": c[1][0], "team": c[1][1], "start": k, "end": k, "pitch": True})
+kept.sort(key=lambda p: p["start"])
 # remise en touche : le lanceur est hors du terrain, donc un joueur « en possession » depuis l'arrêt n'avait pas le ballon
 throws = [q["k"] for q in stops if q["equipe_remise"]]
 poss = [p for p in kept if not any(p["start"] < k <= p["end"] and dead[p["start"]] for k in throws)]
@@ -594,7 +628,7 @@ for e, f_ in zip(events, events[1:]):
         e["resultat"] = "jeu_arrete"
 # tirs.py déjà passé : un tir n'est pas une passe, et rien ne compte entre un but et l'engagement
 shots = read("tirs.csv") if (D / "tirs.csv").exists() else []
-goals = json.loads((D / "buts.json").read_text()) if (D / "buts.json").exists() else []
+goals = json.loads((D / "buts.json").read_text()) if (D / "buts.json").exists() and not a.garder else []
 for e in events:
     if e["resultat"] in ("reussie", "ratee"):
         if any(g["but_s"] + 0.6 < e["depart_s"] < (g["reprise_s"] or 1e9) for g in goals):
@@ -623,6 +657,10 @@ with open(D / "passes.csv", "w", newline="") as f:
     w = csv.DictWriter(f, cols, extrasaction="ignore")
     w.writeheader()
     w.writerows(passes)
+with open(D / "ecartees.csv", "w", newline="") as f:      # échanges non comptés et pourquoi : proposés à la relecture (relecture.py)
+    w = csv.DictWriter(f, cols, extrasaction="ignore")
+    w.writeheader()
+    w.writerows(e for e in events if e["resultat"] not in ("reussie", "ratee"))
 
 tried, good, team_of = Counter(), Counter(), {}
 for e in passes:
@@ -665,7 +703,7 @@ if a.video:
             col = (255, 255, 255) if not over else (80, 220, 80) if e["resultat"] == "reussie" else (60, 60, 255)
             text(f"passe {e['de']} -> {e['a']} " + (e["resultat"] if over else "..."), 1100, col)
         for t in [t for t in shots if 0 <= j * DT - float(t["t"]) <= (6 if t["resultat"] == "but" else 2.5)][-1:]:
-            label = {"but": "BUT", "arrete": "TIR ARRETE", "contre": "TIR CONTRE", "a_cote": "TIR A COTE"}[t["resultat"]]
+            label = {"but": "BUT ?" if a.garder else "BUT", "arrete": "TIR ARRETE", "contre": "TIR CONTRE", "a_cote": "TIR A COTE"}[t["resultat"]]
             cv2.rectangle(img, (0, H - 214), (W, H - 166), (30, 30, 30), -1)
             cv2.putText(img, f"{label} : {t['joueur'] or 'buteur inconnu'} ({t['equipe']})", (12, H - 180), cv2.FONT_HERSHEY_SIMPLEX, 1.0,
                         (80, 220, 80) if t["resultat"] == "but" else (255, 255, 255), 2, cv2.LINE_AA)
